@@ -10,6 +10,10 @@ on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      real_api:
+        description: Base URL of the API to check
+        default: https://source.coop
 
 jobs:
   contract:
@@ -23,10 +27,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uvx --with requests pytest tests/test_contract.py -v
+        env:
+          # Empty on the nightly schedule, so the test falls back to prod.
+          CONTRACT_API_URL: ${{ inputs.real_api }}
       - name: File a drift issue
         # A red nightly that only emails the last cron-editor is a silent
         # alarm; an open issue is not. Deduped by title.
-        if: failure()
+        # Only prod drift is worth an issue; a manual run against a preview is not.
+        if: failure() && (inputs.real_api == '' || inputs.real_api == 'https://source.coop')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
