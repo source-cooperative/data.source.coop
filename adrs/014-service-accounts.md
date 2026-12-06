@@ -6,6 +6,9 @@
 **Depends on:** ADR-004, ADR-005, ADR-009
 **Amends:** ADR-004 (the `RoleArn` account segment), ADR-005 (who a subject may be), ADR-010 (scope), ADR-013 (subject and Role binding)
 
+> [!NOTE]
+> **Amended by ADR-017 (proposed, 2026-12-06).** A service account may call the API. Its grant can cover every product of its owner's account, or the whole platform when an administrator sets a flag. A new role, `write_metadata`, lets it edit and create products. The statement in "What it may reach" that a machine does not manage products no longer holds. A machine may edit products in its grant, and may create products in its owner's account when the grant covers the account. A machine still does not manage people.
+
 ---
 
 ## Context

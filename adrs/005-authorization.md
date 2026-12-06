@@ -15,6 +15,9 @@
 >
 > The subject of an Ory token is an Ory identity. The API resolves it only as a person. A service account has no Ory identity, so it still reaches the API through the proxy. The two signers have different rights. The API accepts a proxy-signed assertion only on `GET` and `HEAD`, because the proxy can sign any subject and so must not change anything as anyone. An Ory token can also write. This adds a caller that does not use the proxy: the CLI. The CLI has one Ory client for each environment, staging and production. Ory lets only these two clients mint a token for the API, and each client's audience is its own environment's API origin. To add a client, change Ory. The API does not change. Nothing that the proxy signs or decides changes (source.coop#654, source.coop#662).
 
+> [!NOTE]
+> **Amended by ADR-017 (proposed, 2026-12-06).** A service account may call the API directly with its API key or a platform token. The API verifies each kind of token with its own pins (ADR-017). The earlier note says that a service account reaches the API only through the proxy. That statement no longer holds. Proxy assertions stay read-only.
+
 ---
 
 ## Context

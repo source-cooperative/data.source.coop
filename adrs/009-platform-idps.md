@@ -6,6 +6,9 @@
 **Depends on:** ADR-004
 **Blocks:** ADR-010
 
+> [!NOTE]
+> **Amended by ADR-017 (proposed, 2026-12-06).** The API also verifies platform tokens. The caller names the service account in the `Source-Account` header, and the API checks the account's trusts. The API keeps its own list of platform issuers.
+
 ---
 
 ## Context

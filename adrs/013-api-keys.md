@@ -12,6 +12,9 @@
 > [!NOTE]
 > **Revised 2026-09-25.** The original Decision — a long-lived JWT signed by the data proxy — was implemented (source-cooperative/data.source.coop#233, source-cooperative/source.coop#570) and withdrawn on review before release. The Decision below replaces it; the original design and why it was withdrawn are recorded under Context and Alternatives. ADR-014's amendment of this ADR (the key belongs to one service account; no per-key Role binding; editable expiry, several active keys) carries over.
 
+> [!NOTE]
+> **Amended by ADR-017 (proposed, 2026-12-06).** The API also accepts an `sck_` key as a bearer token. It reads the key record on each request. The proxy lookup route does not change.
+
 ---
 
 ## Context
