@@ -93,7 +93,7 @@ Each step ships with its `/api/v1` endpoint and its tests.
 
 **Allow `maintainers` for service accounts.** The role also manages memberships. ADR-014 excludes that on purpose.
 
-**Exchange a credential for a short API token (RFC 8693).** This gives one session format and a short revocation window. It adds a call and a second token for every client. ADR-013 rejected the same shape for the proxy.
+**Exchange a credential for a short API token (RFC 8693).** This gives one session format and a short revocation window. It adds a call and a second token for every client. ADR-013 rejected the same shape for the proxy. If ADR-018 is accepted, the signing service it describes makes this exchange cheap to add later.
 
 **A full policy table (ADR-010).** This is the long-term design. The three scopes map to its resource patterns, so this ADR does not block it. The table is more than these cases need.
 
@@ -101,6 +101,6 @@ Each step ships with its `/api/v1` endpoint and its tests.
 
 ## Open Questions
 
-1. How do the proxy and the API keep the same list of platform issuers?
+1. How do the proxy and the API keep the same list of platform issuers? ADR-018 adds a second person issuer for the proxy. It does not answer this question for platform issuers.
 2. What limits key lookups at the API? The proxy limits exchanges by client address. That limit does not suit CI runners that share addresses.
 3. Does a service account of one owner need access to another owner's products? The owner of those products must agree.
