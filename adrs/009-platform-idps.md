@@ -9,6 +9,9 @@
 > [!NOTE]
 > **Amended by ADR-017 (proposed, 2026-12-06).** The API also verifies platform tokens. The caller names the service account in the `Source-Account` header, and the API checks the account's trusts. The API keeps its own list of platform issuers.
 
+> [!NOTE]
+> **Amended by ADR-018 (proposed, 2026-12-07).** The issuer list gains source.coop as a person issuer. It has its own audience and its own subject format. Platform issuers are unchanged.
+
 ---
 
 ## Context

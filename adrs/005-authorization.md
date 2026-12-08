@@ -18,6 +18,9 @@
 > [!NOTE]
 > **Amended by ADR-017 (proposed, 2026-12-06).** A service account may call the API directly with its API key or a platform token. The API verifies each kind of token with its own pins (ADR-017). The earlier note says that a service account reaches the API only through the proxy. That statement no longer holds. Proxy assertions stay read-only.
 
+> [!NOTE]
+> **Amended by ADR-018 (proposed, 2026-12-07).** A person's identity can reach the proxy in a token that source.coop signs. The subject of that token is the account id, not the Ory identity id. The proxy still sends the subject to the API unchanged.
+
 ---
 
 ## Context
