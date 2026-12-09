@@ -282,6 +282,11 @@ pub async fn cached_trust(
         .get(&cache_key, false)
         .await
         .ok()??;
+    // Past its TTL there is no answer to give: the lookup that follows takes
+    // the lease and refreshes it.
+    if !is_fresh(cached_at(&cached), now_secs(), TRUST_CACHE_SECS.into()) {
+        return None;
+    }
     let answer: TrustAnswer = serde_json::from_str(&cached.text().await.ok()?).ok()?;
     Some(answer.trusted.then_some(()).ok_or(ProxyError::AccessDenied))
 }
@@ -369,12 +374,7 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|e| ProxyError::Internal(format!("cache get failed: {}", e)))?
     {
-        let cached_at = cached_resp
-            .headers()
-            .get(CACHED_AT_HEADER)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<u64>().ok());
+        let cached_at = cached_at(&cached_resp);
         let text = cached_resp
             .text()
             .await
@@ -478,6 +478,16 @@ const CACHED_AT_HEADER: &str = "x-cached-at";
 
 fn now_secs() -> u64 {
     (js_sys::Date::now() / 1000.0) as u64
+}
+
+/// When `cached` was fetched, or `None` for an entry with no stamp.
+fn cached_at(cached: &worker::Response) -> Option<u64> {
+    cached
+        .headers()
+        .get(CACHED_AT_HEADER)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
 }
 
 /// Store `text` under `cache_key` for `max_age_secs`, stamped with `cached_at`

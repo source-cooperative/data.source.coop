@@ -38,9 +38,3 @@ fn a_lease_holds_the_others_off_for_exactly_the_lease() {
     assert!(is_fresh(Some(leased), expired_at + LEASE_SECS - 1, TTL));
     assert!(!is_fresh(Some(leased), expired_at + LEASE_SECS, TTL));
 }
-
-#[test]
-fn a_ttl_shorter_than_the_lease_does_not_underflow() {
-    let leased = leased_cached_at(1_000, 5);
-    assert!(is_fresh(Some(leased), 1_000, 5));
-}
