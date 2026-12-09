@@ -5,6 +5,7 @@
 
 use super::auth::ApiCaller;
 use super::types::{DataConnection, SourceProduct, SourceProductList};
+use crate::freshness::{is_fresh, leased_cached_at, LEASE_SECS};
 use crate::keys::KeyStanding;
 use multistore::error::ProxyError;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -256,6 +257,7 @@ pub async fn get_or_fetch_trust(
                 &cache_key,
                 refused,
                 REFUSED_TRUST_CACHE_SECS,
+                None,
             )
             .await;
             false
@@ -333,6 +335,12 @@ fn cache_key_with_subject(api_url: &str, subject: Option<&str>) -> String {
 /// Generic cache-or-fetch: check the Cache API, return cached JSON on hit,
 /// otherwise fetch from `api_url` with `method` (and a JSON `body`, if any),
 /// store in cache with the given TTL, and return the deserialized result.
+///
+/// The first request to find an entry past its TTL takes a lease (see
+/// `crate::freshness`): it stores the entry again as fresh for `LEASE_SECS`,
+/// then refreshes it. Without the lease, every request that arrives while that
+/// refresh is in flight misses too, and a busy product sends the API hundreds
+/// of calls at each expiry.
 #[allow(clippy::too_many_arguments)]
 async fn cached_fetch<T: serde::de::DeserializeOwned>(
     cache_key: &str,
@@ -353,6 +361,7 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
     let _guard = span.enter();
 
     let cache = worker::Cache::default();
+    let mut leased = false;
 
     // ── Cache hit ──────────────────────────────────────────────
     if let Some(mut cached_resp) = cache
@@ -360,13 +369,32 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|e| ProxyError::Internal(format!("cache get failed: {}", e)))?
     {
-        span.record("cache_hit", true);
+        let cached_at = cached_resp
+            .headers()
+            .get(CACHED_AT_HEADER)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok());
         let text = cached_resp
             .text()
             .await
             .map_err(|e| ProxyError::Internal(format!("cache body read failed: {}", e)))?;
-        return serde_json::from_str(&text)
-            .map_err(|e| ProxyError::Internal(format!("cache JSON parse failed: {}", e)));
+        let now = now_secs();
+        if is_fresh(cached_at, now, ttl_secs.into()) {
+            span.record("cache_hit", true);
+            return serde_json::from_str(&text)
+                .map_err(|e| ProxyError::Internal(format!("cache JSON parse failed: {}", e)));
+        }
+        // Past its TTL: hold the other requests off while this one refreshes.
+        cache_put(
+            &cache,
+            cache_key,
+            &text,
+            LEASE_SECS as u32,
+            Some(leased_cached_at(now, ttl_secs.into())),
+        )
+        .await;
+        leased = true;
     }
 
     // ── Cache miss — fetch from API ────────────────────────────
@@ -403,6 +431,11 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
 
     let status = resp.status_code();
     span.record("api_status", status);
+    // The API now refuses what the lease is holding, so the others must stop
+    // using it.
+    if leased && matches!(status, 401 | 403 | 404) {
+        let _ = cache.delete(cache_key, false).await;
+    }
     match status {
         200 => {}
         404 => return Err(ProxyError::BucketNotFound("not found".into())),
@@ -427,16 +460,42 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
     let result: T = serde_json::from_str(&text)
         .map_err(|e| ProxyError::Internal(format!("JSON parse failed: {} for {}", e, api_url)))?;
 
-    cache_put(&cache, cache_key, &text, ttl_secs).await;
+    // Kept `LEASE_SECS` past its TTL, so a request that finds it expired can
+    // take the lease instead of finding nothing.
+    cache_put(
+        &cache,
+        cache_key,
+        &text,
+        ttl_secs + LEASE_SECS as u32,
+        Some(now_secs()),
+    )
+    .await;
     Ok(result)
 }
 
-/// Store `text` under `cache_key` for `ttl_secs`. A failed put costs only a
+/// The header that holds the time an entry was fetched, in Unix seconds.
+const CACHED_AT_HEADER: &str = "x-cached-at";
+
+fn now_secs() -> u64 {
+    (js_sys::Date::now() / 1000.0) as u64
+}
+
+/// Store `text` under `cache_key` for `max_age_secs`, stamped with `cached_at`
+/// when `cached_fetch` will judge its freshness. A failed put costs only a
 /// later lookup, so it is logged rather than returned.
-async fn cache_put(cache: &worker::Cache, cache_key: &str, text: &str, ttl_secs: u32) {
+async fn cache_put(
+    cache: &worker::Cache,
+    cache_key: &str,
+    text: &str,
+    max_age_secs: u32,
+    cached_at: Option<u64>,
+) {
     let headers = worker::Headers::new();
     let _ = headers.set("content-type", "application/json");
-    let _ = headers.set("cache-control", &format!("max-age={}", ttl_secs));
+    let _ = headers.set("cache-control", &format!("max-age={}", max_age_secs));
+    if let Some(at) = cached_at {
+        let _ = headers.set(CACHED_AT_HEADER, &at.to_string());
+    }
     if let Ok(cache_resp) = worker::Response::ok(text) {
         let cache_resp = cache_resp.with_headers(headers);
         if let Err(e) = cache.put(cache_key, cache_resp).await {
