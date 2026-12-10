@@ -1,6 +1,6 @@
 # ADR-013: API Keys for Environments Without OIDC
 
-**Status:** Proposed — not implemented (revised 2026-09-25; key format 2026-09-29)
+**Status:** Proposed — implemented in part (#235: the proxy's exchange at `/.sts`; revised 2026-09-25; key format 2026-09-29)
 **Date:** 2026-04-01 · revised 2026-09-25 and 2026-09-29
 **RFC:** RFC-001 §12
 **Depends on:** ADR-001, ADR-004, ADR-007, ADR-014
