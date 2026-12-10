@@ -234,6 +234,17 @@ Two GitHub limits apply: scheduled workflows can start a few minutes late, and t
 
 ---
 
+## Not Built
+
+These parts are not built:
+
+- Terraform for monitors. `monitoring/apply.py` applies `monitors.json` instead.
+- A monitor for log volume. See Consequences.
+
+M4 (the outside uptime check) lives in the Upptime repository, not in this one.
+
+---
+
 ## Consequences
 
 **Benefits**

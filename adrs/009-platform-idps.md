@@ -101,6 +101,14 @@ credential_process = source-coop creds --role-arn sc::my-org::role/reader
 
 ---
 
+## Not Built
+
+This ADR ships in part (#237). These parts are not built:
+
+- Account-registered IdPs. See the future extension below.
+
+---
+
 ## Consequences
 
 **Benefits**

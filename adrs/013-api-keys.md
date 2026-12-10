@@ -88,6 +88,14 @@ The first two bullets of ADR-014's amendment of this ADR are replaced: a key is 
 
 ---
 
+## Not Built
+
+The proxy half is built (#235): `/.sts` exchanges an API key by hash lookup.
+
+The source.coop half is in source-cooperative/source.coop: key records, issue and revoke, the exchange route (#570, #580) and self-revoke (#561). This repository does not track its status.
+
+---
+
 ## Consequences
 
 **Benefits**

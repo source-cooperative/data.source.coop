@@ -70,6 +70,17 @@ The division of labour: **a Role answers "how narrow is this credential"; a serv
 
 ---
 
+## Not Built
+
+The service-account type is built on the Source API (source-cooperative/source.coop#563–#567). These parts are not built:
+
+- Organisation-wide grants, and grants on products that another account owns.
+- A per-owner cap on service accounts.
+- A block on deleting an owner that owns service accounts. Account deletion itself does not exist (source-cooperative/source.coop#355).
+- Account-owned Roles. See ADR-010 in `adrs/proposed/`.
+
+---
+
 ## Consequences
 
 **Benefits**

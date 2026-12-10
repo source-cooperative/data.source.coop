@@ -12,3 +12,8 @@ Write ADRs in ASD-STE100 (Simplified Technical English). Keep them short.
 - Cut Benefits that restate the Decision. Cut Alternatives that no reader would suggest.
 - Compare length with the sibling ADRs. ADR-008 (about 2,200 words) is the longest. Explain any ADR that is longer.
 - Mark a number as an estimate when you did not measure it. Do not state a guess as a fact.
+
+## Where an ADR lives
+
+- Put an ADR in `adrs/` when its decision is built. Put an ADR that is not built in `adrs/proposed/`. Move it up when it ships.
+- If an ADR ships in part, add a "Not Built" section that lists what is missing. Update it in the same PR that builds a part.

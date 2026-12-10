@@ -95,7 +95,7 @@ Client-requested `DurationSeconds` is clamped to `[900, STS_MAX_SESSION_DURATION
 > **Deferred: per-token revocation.** Not implemented, and not straightforward under sealed tokens — there is no `jti` to deny-list without adding one to the sealed payload and consulting a store on every request, which would give up the statelessness this design is built on. The available response to a compromised credential is rotating `SESSION_TOKEN_KEY`, which signs out every active session.
 
 > [!NOTE]
-> **Deferred: long-lived API keys.** The proxy accepts only STS-issued session credentials and anonymous access. Environments with neither ambient OIDC tokens nor browser access — HPC clusters, on-premises instruments, legacy ETL — are not served. See ADR-013, which keeps the single authorization path by exchanging an API key at `/.sts` like any other token.
+> **Long-lived API keys.** Environments with neither ambient OIDC tokens nor browser access — HPC clusters, on-premises instruments, legacy ETL — need a credential that is not a token. ADR-013 serves them. The proxy exchanges an API key at `/.sts` like any other token, so the single authorization path stays.
 
 > [!NOTE]
 > **Deferred: signing-key versioning in the AccessKeyId.** The RFC reserved a version indicator in an `SCSTS`-prefixed AccessKeyId to support rotating credential keys without invalidating live sessions. The shipped AccessKeyId is an opaque random identifier with no embedded version, so staged rotation is not available; see the rotation note above.

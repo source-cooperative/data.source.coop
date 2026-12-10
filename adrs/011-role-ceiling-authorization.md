@@ -85,6 +85,17 @@ Every request with STS credentials should log account, Role, the original IdP su
 
 ---
 
+## Not Built
+
+Only the `ReadOnly` Role's action ceiling is built (#236). These parts are not built:
+
+- Ceilings that come from Role permission statements. They depend on ADR-010.
+- Resource-pattern matching. The ceiling check matches only all-products scopes.
+- The `assumed_by` audit subject. The sealed token has no such claim.
+- `ListBuckets`. `SourceRegistry::list_buckets` is `unimplemented!`.
+
+---
+
 ## Consequences
 
 **Benefits**
