@@ -1,11 +1,11 @@
-name: Weekly audit fix
+name: Daily audit fix
 
-# Runs `cargo audit` weekly. If it finds vulnerabilities, refreshes Cargo.lock
+# Runs `cargo audit` daily. If it finds vulnerabilities, refreshes Cargo.lock
 # and opens (or updates) a PR with the result. If a vuln has no compatible fix,
 # the job fails after the PR step so it shows up red.
 on:
   schedule:
-    - cron: '0 9 * * 1' # Mondays 09:00 UTC
+    - cron: '0 9 * * *' # daily 09:00 UTC
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
             echo "cargo update changed nothing; no fix available"
             exit 0
           fi
-          branch=chore/weekly-audit-fix
+          branch=chore/audit-fix
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
@@ -44,8 +44,8 @@ jobs:
           git push --force origin "$branch"
           gh pr create --head "$branch" \
             --title "fix(deps): update Cargo.lock to resolve cargo audit advisories" \
-            --body "Automated weekly \`cargo update\` after \`cargo audit\` reported advisories. See the audit job on this PR for what remains." \
-            || gh pr edit "$branch" --body "Refreshed by the weekly audit workflow."
+            --body "Automated daily \`cargo update\` after \`cargo audit\` reported advisories. See the audit job on this PR for what remains." \
+            || gh pr edit "$branch" --body "Refreshed by the daily audit workflow."
       - name: Re-audit
         if: steps.audit.outcome == 'failure'
         run: cargo audit
