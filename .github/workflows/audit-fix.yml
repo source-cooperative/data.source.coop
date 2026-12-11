@@ -1,0 +1,51 @@
+name: Daily audit fix
+
+# Runs `cargo audit` daily. If it finds vulnerabilities, refreshes Cargo.lock
+# and opens (or updates) a PR with the result. If a vuln has no compatible fix,
+# the job fails after the PR step so it shows up red.
+on:
+  schedule:
+    - cron: '0 9 * * *' # daily 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  audit-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - id: audit
+        run: cargo audit
+        continue-on-error: true
+      - name: Refresh lockfile and open PR
+        if: steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo update
+          if git diff --quiet Cargo.lock; then
+            echo "cargo update changed nothing; no fix available"
+            exit 0
+          fi
+          branch=chore/audit-fix
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          # fix(deps), not chore(deps): release-please ignores the latter.
+          git commit -am "fix(deps): update Cargo.lock to resolve cargo audit advisories"
+          git push --force origin "$branch"
+          gh pr create --head "$branch" \
+            --title "fix(deps): update Cargo.lock to resolve cargo audit advisories" \
+            --body "Automated daily \`cargo update\` after \`cargo audit\` reported advisories. See the audit job on this PR for what remains." \
+            || gh pr edit "$branch" --body "Refreshed by the daily audit workflow."
+      - name: Re-audit
+        if: steps.audit.outcome == 'failure'
+        run: cargo audit
