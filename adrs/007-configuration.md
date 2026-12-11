@@ -48,18 +48,6 @@ Responses are cached in the **Cloudflare Cache API**, not an in-process map and 
 
 The asymmetry between the connection TTL (300s) and the permission TTL (60s) is deliberate. Flipping a connection to read-only freezes *all* writers and is a deliberate administrative act where several minutes of lag is acceptable; revoking one compromised account's write grant is the urgent case, and it rides the 60-second permission TTL.
 
-### Refresh at Expiry
-
-The first request that finds an entry past its TTL takes a lease. It stores the entry again as fresh for 10 seconds. Then it asks the API for a new answer.
-
-Other requests in the same data center use the leased entry. Without the lease, each request that arrives during the refresh calls the API.
-
-This was measured in one 30-minute sample of production. For the busiest product, the API received 164 to 910 calls every 300 seconds, and none between those times.
-
-If the API answers 401, 403, or 404, the request deletes the entry. If the refresh fails for another reason, the old answer stays in use for at most 10 more seconds. This adds at most 10 seconds to a lag in the table above.
-
-Two requests can find the entry expired in the same instant. Both then call the API. The lease reduces calls, but it does not make them exactly one.
-
 ### Availability
 
 The API is on the hot path for cache misses, so its availability bounds the proxy's for anything not currently cached. Cache hits are served without contacting it.
