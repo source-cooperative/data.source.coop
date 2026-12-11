@@ -86,14 +86,14 @@ The outbound token's claims are the only channel through which an upstream cloud
 Never a negated condition. In AWS IAM, a negated string condition whose context key is *absent* evaluates to **true**; a `StringNotLike` on `sub` is safe only when paired with a positive condition on the same key that fails closed — a fragile property for a security boundary to rest on.
 
 > [!IMPORTANT]
-> With a shared `sts.amazonaws.com` audience, **the `sub` allowlist is the only boundary between connections.** A provider whose trust policy omits it accepts tokens minted for any connection on the platform. ADR-012 proposes a per-connection audience to make the safe configuration the default instead of something the provider must remember to add.
+> With a shared `sts.amazonaws.com` audience, **the `sub` allowlist is the only boundary between connections.** A provider whose trust policy omits it accepts tokens minted for any connection on the platform. Proposal #305 proposes a per-connection audience to make the safe configuration the default instead of something the provider must remember to add.
 
 ### Credential Cache Keying
 
 Exchanged credentials are cached, and the cache key must be exactly as coarse as the isolation boundary and no coarser:
 
 1. **Key on `(role_identifier, sub)`, never the role alone.** Keying on the role alone lets a connection whose subject the trust policy would reject be served a credential minted for one it accepts, short-circuiting the exchange so no upstream policy is ever consulted.
-2. **`aud` must remain a pure function of data already in the key.** Today it is constant, so this holds trivially. ADR-012 makes `aud` connection-derived; `sub` already contains the connection ID, so the invariant survives — but it must be re-checked in that change.
+2. **`aud` must remain a pure function of data already in the key.** Today it is constant, so this holds trivially. Proposal #305 makes `aud` connection-derived; `sub` already contains the connection ID, so the invariant survives — but it must be re-checked in that change.
 
 **If a per-request STS session policy is ever introduced, a fingerprint of that policy must be added to the cache key in the same change** — otherwise two requests sharing `(role, sub)` but differing in resolved prefix collide, and one is served a credential scoped to the other's prefix. That is a silent authorization bypass that defeats the mechanism being added.
 
@@ -124,7 +124,7 @@ The outbound STS call is bounded at 10 seconds. Without a bound, a stalled feder
 
 - **`object_store` compiles to `wasm32-unknown-unknown` today, but only because two of its transitive dependencies have wasm feature flags turned on explicitly.** `getrandom` needs `wasm_js`, and `ring` needs `wasm32_unknown_unknown_js` — the latter because `object_store`'s GCS credential signing calls `ring`'s `SystemRandom`. Neither crate is used by proxy code; both appear in `Cargo.toml` under `[target.'cfg(target_arch = "wasm32")'.dependencies]` purely to flip those features, so the workaround is invisible unless you read the manifest. The wasm32 `cargo check` and `cargo clippy` steps in CI are the regression guard. **Enabling an additional backend is the most likely trigger for a recurrence** — this is exactly how it surfaced the first time, when GCS was added (#191).
 - Registering the proxy as a trusted IdP is a per-provider setup step.
-- **Only AWS web-identity federation is implemented.** Azure and GCS connections can serve public buckets unsigned, but their workload-identity variants are denied — as are the secret-bearing `s3_access_key` and `az_sas_token` types the API also models, so an S3 connection configured with an access key is denied too. See ADR-012.
+- **Only AWS web-identity federation is implemented.** Azure and GCS connections can serve public buckets unsigned, but their workload-identity variants are denied — as are the secret-bearing `s3_access_key` and `az_sas_token` types the API also models, so an S3 connection configured with an access key is denied too. See proposal #305.
 - **The shared audience puts the whole isolation boundary on provider-authored `sub` conditions**, which fails open if a provider omits or removes one.
 - The `scv1:` grammar is a public contract embedded in provider-side policies; changing it breaks every configured provider, so it must be versioned and treated as an API.
 - Rotating a *connection's* identity is a coordinated change with the provider, not a unilateral one.
@@ -143,6 +143,6 @@ The outbound STS call is bounded at 10 seconds. Without a bound, a stalled feder
 
 **Provider-managed proxy instances** — considered. Each provider runs their own proxy with their own credentials. Rejected: fragments the platform and defeats the purpose of a unified distribution layer.
 
-**A per-connection audience** — this is the stronger design and is *not* what shipped; see ADR-012 for the argument and the migration.
+**A per-connection audience** — this is the stronger design and is *not* what shipped; see proposal #305 for the argument and the migration.
 
-**Stored credential secrets as a fallback** — specified in the RFC for backends without OIDC federation (R2, Backblaze B2, Wasabi, DigitalOcean Spaces). Not implemented; the proxy holds no stored upstream credentials at all. See ADR-012.
+**Stored credential secrets as a fallback** — specified in the RFC for backends without OIDC federation (R2, Backblaze B2, Wasabi, DigitalOcean Spaces). Not implemented; the proxy holds no stored upstream credentials at all. See proposal #305.

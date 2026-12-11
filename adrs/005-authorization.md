@@ -21,7 +21,7 @@
 
 ADR-004 issues a session credential carrying the caller's original OIDC subject. This ADR defines how the proxy decides whether a given request on a given product is permitted.
 
-The RFC proposed that the proxy evaluate an intersection locally: a permission ceiling embedded in the session token, intersected with the account's live grants from the policy store. That design depends on Roles carrying permission statements, which do not exist yet (ADR-010). What shipped instead is simpler and, for a single unlimited Role, equivalent: **the proxy does not evaluate policy at all — it delegates the decision to the Source Cooperative API by making every lookup on behalf of the caller.**
+The RFC proposed that the proxy evaluate an intersection locally: a permission ceiling embedded in the session token, intersected with the account's live grants from the policy store. That design depends on Roles carrying permission statements, which do not exist yet (proposal #304). What shipped instead is simpler and, for a single unlimited Role, equivalent: **the proxy does not evaluate policy at all — it delegates the decision to the Source Cooperative API by making every lookup on behalf of the caller.**
 
 ---
 
@@ -81,10 +81,10 @@ The API verifies the token against the proxy's published JWKS (`/.well-known/jwk
 The API trusts the proxy to assert any `sub`. That trust rests on the JWT signature: only the proxy holds the signing key. A verified token whose `sub` matches no account — or matches a disabled one — does not 401; it resolves to no session and the request proceeds **as anonymous**, succeeding against public products. This is the same shape as an AWS service assuming an IAM role on a principal's behalf.
 
 > [!NOTE]
-> **The subject is an individual identity, not an account.** The proxy signs with the caller's Ory identity id, and the API resolves it through the identity index. Organisation accounts are never the subject of a proxy-issued token. The RFC anticipated `sub` = `account_id`, which "may be a user or an organisation", to support a CI workflow assuming an org-owned Role. That path arrives with ADR-010; until then there is no Role for an organisation to own.
+> **The subject is an individual identity, not an account.** The proxy signs with the caller's Ory identity id, and the API resolves it through the identity index. Organisation accounts are never the subject of a proxy-issued token. The RFC anticipated `sub` = `account_id`, which "may be a user or an organisation", to support a CI workflow assuming an org-owned Role. That path arrives with proposal #304; until then there is no Role for an organisation to own.
 
 > [!NOTE]
-> **Amended by ADR-014 (Service Accounts).** The workload path the note above expects from ADR-010 arrives through ADR-014 instead: a subject may also be a service account's id, which the API resolves as that account. Organisations still never authenticate. For a platform issuer's token, the proxy signs as the account `RoleArn` names to ask whether that account trusts the token, which is the one lookup made as an account before the caller is established.
+> **Amended by ADR-014 (Service Accounts).** The workload path the note above expects from proposal #304 arrives through ADR-014 instead: a subject may also be a service account's id, which the API resolves as that account. Organisations still never authenticate. For a platform issuer's token, the proxy signs as the account `RoleArn` names to ask whether that account trusts the token, which is the one lookup made as an account before the caller is established.
 
 ### Batch Delete
 
@@ -113,7 +113,7 @@ Anonymous reads need no exchange, no credentials, and no Role — `--no-sign-req
 **Costs / Risks**
 
 - **Every request depends on the API.** It is on the hot path for cache misses, and its availability bounds the proxy's.
-- **There is no ceiling.** A credential carries the caller's full permissions; a caller cannot obtain a narrower one. Scoped access awaits ADR-010 and ADR-011.
+- **There is no ceiling.** A credential carries the caller's full permissions; a caller cannot obtain a narrower one. Scoped access awaits proposal #304 and ADR-011.
 - Authorization granularity is whatever the API exposes: product-level `read`/`write`. There is no prefix confinement, and no per-object grant.
 - Cache TTL is an authorization-revocation lag, not merely a freshness knob — a revoked write grant remains effective for up to 60 seconds, and a connection flipped to read-only for up to 5 minutes.
 - Organisation-owned automation has no representation; every credential is an individual's.
@@ -122,7 +122,7 @@ Anonymous reads need no exchange, no credentials, and no Role — `--no-sign-req
 
 ## Alternatives Considered
 
-**Role ceiling intersected with account permissions, evaluated in the proxy** — the original RFC-001 §8 design, deferred rather than rejected. It requires Roles carrying permission statements, and delivers nothing while `_default` is the only Role and its ceiling is unlimited: the intersection would be the account's permissions in every case. Specified in ADR-011 and gated on ADR-010.
+**Role ceiling intersected with account permissions, evaluated in the proxy** — the original RFC-001 §8 design, deferred rather than rejected. It requires Roles carrying permission statements, and delivers nothing while `_default` is the only Role and its ceiling is unlimited: the intersection would be the account's permissions in every case. Specified in ADR-011 and gated on proposal #304.
 
 **Encode full permissions in the session token** — rejected. Freezes permissions at exchange time; users would need to re-exchange after every permission change. Unacceptable on a platform where users create datasets and join organisations continuously.
 

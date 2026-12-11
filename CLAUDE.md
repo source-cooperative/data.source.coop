@@ -15,5 +15,5 @@ Write ADRs in ASD-STE100 (Simplified Technical English). Keep them short.
 
 ## Where an ADR lives
 
-- Put an ADR in `adrs/` when its decision is built. Put an ADR that is not built in `adrs/proposed/`. Move it up when it ships.
+- Put an ADR in `adrs/` when its decision is built. Track a proposal that is not built as a GitHub issue. Write the ADR when it ships.
 - If an ADR ships in part, add a "Not Built" section that lists what is missing. Update it in the same PR that builds a part.

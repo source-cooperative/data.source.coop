@@ -3,7 +3,7 @@
 **Status:** Proposed — implemented in part (#236: step 2 and the denial semantics, for the hardcoded `ReadOnly` Role's action ceiling)
 **Date:** 2026-08-09
 **RFC:** RFC-001 §8
-**Depends on:** ADR-005, ADR-010
+**Depends on:** ADR-005, proposal #304
 
 ---
 
@@ -11,7 +11,7 @@
 
 ADR-005 delegates every authorization decision to the Source Cooperative API through subject-scoped lookups. With one unlimited Role that is exactly right: there is no ceiling to intersect, so a local check would be a no-op.
 
-Once Roles carry permission statements (ADR-010), that stops being true. A credential issued for a scoped Role must be constrained by that Role **even when the account behind it has broader permissions** — otherwise the ceiling is decorative and least privilege is unenforced.
+Once Roles carry permission statements (proposal #304), that stops being true. A credential issued for a scoped Role must be constrained by that Role **even when the account behind it has broader permissions** — otherwise the ceiling is decorative and least privilege is unenforced.
 
 This ADR specifies the request-time evaluation that makes a Role ceiling real. It is the RFC-001 §8 design, deferred until it has something to enforce.
 
@@ -31,7 +31,7 @@ This mirrors AWS IAM: the session token asserts role membership with an embedded
 
 The sealed session token (ADR-001) already has a slot for this: `allowed_scopes`, sealed at mint time and currently empty. The Role's permission statements populate it.
 
-Sealing at mint time is what makes the ceiling check **local** — no network call before the first denial. It also means a Role edit does not retroactively narrow credentials already issued; they expire out. That is the same trade AWS makes with session policies, and it is why `max_session_duration` matters (ADR-010).
+Sealing at mint time is what makes the ceiling check **local** — no network call before the first denial. It also means a Role edit does not retroactively narrow credentials already issued; they expire out. That is the same trade AWS makes with session policies, and it is why `max_session_duration` matters (proposal #304).
 
 > [!NOTE]
 > If the token format is revisited (ADR-001 Alternatives), this is the requirement that should drive it: the ceiling and an `assumed_by` audit subject are exactly the claims the ES256-JWT design carried and the sealed token does not expose.
@@ -89,7 +89,7 @@ Every request with STS credentials should log account, Role, the original IdP su
 
 Only the `ReadOnly` Role's action ceiling is built (#236). These parts are not built:
 
-- Ceilings that come from Role permission statements. They depend on ADR-010.
+- Ceilings that come from Role permission statements. They depend on proposal #304.
 - Resource-pattern matching. The ceiling check matches only all-products scopes.
 - The `assumed_by` audit subject. The sealed token has no such claim.
 - `ListBuckets`. `SourceRegistry::list_buckets` is `unimplemented!`.

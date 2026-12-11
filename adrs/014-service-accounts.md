@@ -4,7 +4,7 @@
 **Date:** 2026-09-21
 **RFC:** RFC-001 §7
 **Depends on:** ADR-004, ADR-005, ADR-009
-**Amends:** ADR-004 (the `RoleArn` account segment), ADR-005 (who a subject may be), ADR-010 (scope), ADR-013 (subject and Role binding)
+**Amends:** ADR-004 (the `RoleArn` account segment), ADR-005 (who a subject may be), proposal #304 (scope), ADR-013 (subject and Role binding)
 
 ---
 
@@ -12,10 +12,10 @@
 
 Source Cooperative cannot authenticate software acting on a user's behalf. Getting credentials requires a person at a browser, so anything unattended — a nightly sync, a publishing pipeline, an instrument uploading observations — either babysits a login or embeds a person's session where it does not belong.
 
-ADR-010 answers part of this. An account-owned Role carries identity constraints ("who may assume it") and a permission ceiling, so a CI workflow can obtain a credential *narrower* than the account that authored the Role. But a Role only ever subsets the owning account's permissions. Two things follow:
+Proposal #304 answers part of this. An account-owned Role carries identity constraints ("who may assume it") and a permission ceiling, so a CI workflow can obtain a credential *narrower* than the account that authored the Role. But a Role only ever subsets the owning account's permissions. Two things follow:
 
 - **There is no principal whose access is separate from a person's or an organisation's.** A workflow assuming an organisation's Role acts with a subset of the organisation's access; revoking it means editing the Role, and widening the organisation's access silently widens what the workflow can reach.
-- **An organisation cannot be a subject.** ADR-010's "Organisation Subject Problem" records that `source.coop` resolves a token's subject through an individual's identity index, that organisations never authenticate, and that every invitation path rejects a non-individual account. Making organisations authenticate would touch the most sensitive code in the API without giving automation a permission set of its own.
+- **An organisation cannot be a subject.** Proposal #304's "Organisation Subject Problem" records that `source.coop` resolves a token's subject through an individual's identity index, that organisations never authenticate, and that every invitation path rejects a non-individual account. Making organisations authenticate would touch the most sensitive code in the API without giving automation a permission set of its own.
 
 What an unattended workload needs is a principal with **its own grant**: revocable without touching a person, never inheriting a person's broader access, and able to be a *member* of products the way a person is.
 
@@ -48,7 +48,7 @@ Its owner grants access directly, as a member: there is nobody at the keyboard t
 
 ### Roles still apply, as ceilings
 
-ADR-010 and ADR-011 are unchanged in kind. A service account names a Role when it asks for credentials, and the Role only ever subtracts from its memberships. Today two Roles are hardcoded, `FullAccess` and `ReadOnly`, with `_default` kept as an alias (source-cooperative/data.source.coop#221); when account-owned Roles arrive, a service account assumes a Role its owner authored, exactly as ADR-010 describes.
+Proposal #304 and ADR-011 are unchanged in kind. A service account names a Role when it asks for credentials, and the Role only ever subtracts from its memberships. Today two Roles are hardcoded, `FullAccess` and `ReadOnly`, with `_default` kept as an alias (source-cooperative/data.source.coop#221); when account-owned Roles arrive, a service account assumes a Role its owner authored, exactly as proposal #304 describes.
 
 The division of labour: **a Role answers "how narrow is this credential"; a service account answers "whose grant is this".**
 
@@ -59,10 +59,10 @@ The division of labour: **a Role answers "how narrow is this credential"; a serv
 ### ADR-013 — API keys
 
 - A key belongs to one service account; an individual or organisation does not hold keys directly. Enabling keys writes no binding: the proxy resolves the key to its account by asking the API, and revocation is per key, by record. (ADR-013 as revised 2026-09-25: the key is an opaque secret, not a JWT, so it has no `sub` or `jti`.)
-- **No per-key Role binding in the first release.** The service account's memberships are the grant, and the hardcoded Roles only subtract, so any key may name either. The dependency on ADR-010 is dropped; ADR-013 depends on this ADR instead.
+- **No per-key Role binding in the first release.** The service account's memberships are the grant, and the hardcoded Roles only subtract, so any key may name either. The dependency on proposal #304 is dropped; ADR-013 depends on this ADR instead.
 - Expiry is optional and may be changed after issuance; a service account may hold several active keys, so rotation is overlap by construction.
 
-### ADR-010 — account-owned Roles
+### Proposal #304 — account-owned Roles
 
 - **Scope:** account-owned Roles — CRUD, per-Role trust policies, user-authored permission statements, the API lookup on the credential path — are deferred. Two hardcoded Roles ship in their place (source-cooperative/data.source.coop#221).
 - The Organisation Subject Problem is resolved by this ADR rather than by making organisations authenticate: the subject is the service account.
@@ -77,7 +77,7 @@ The service-account type is built on the Source API (source-cooperative/source.c
 - Organisation-wide grants, and grants on products that another account owns.
 - A per-owner cap on service accounts.
 - A block on deleting an owner that owns service accounts. Account deletion itself does not exist (source-cooperative/source.coop#355).
-- Account-owned Roles. See ADR-010 in `adrs/proposed/`.
+- Account-owned Roles. See proposal #304.
 
 ---
 
@@ -102,7 +102,7 @@ The service-account type is built on the Source API (source-cooperative/source.c
 
 ## Alternatives Considered
 
-**ADR-010 Roles alone** — rejected. A Role subsets its owner's permissions; it cannot give automation a grant that is separate from, and revocable independently of, a person's or an organisation's. And an organisation cannot be a subject.
+**Proposal #304 Roles alone** — rejected. A Role subsets its owner's permissions; it cannot give automation a grant that is separate from, and revocable independently of, a person's or an organisation's. And an organisation cannot be a subject.
 
 **Let organisations authenticate and hold memberships** — rejected. Every authentication and invitation path filters to individuals, so this is the same amount of work as a new type, and it still does not give the organisation's automation a permission set *separate* from the organisation's.
 

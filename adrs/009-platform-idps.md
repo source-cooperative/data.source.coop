@@ -4,7 +4,7 @@
 **Date:** 2026-08-09
 **RFC:** RFC-001 §7
 **Depends on:** ADR-004
-**Blocks:** ADR-010
+**Blocks:** Proposal #304
 
 ---
 
@@ -47,7 +47,7 @@ Each platform IdP record:
 }
 ```
 
-`well_known_claims` provides documentation and UI hints — when a user creates a Role binding for this IdP (ADR-010), the UI can suggest these claims. `audience_hint` is the recommended `aud` value callers should request.
+`well_known_claims` provides documentation and UI hints — when a user creates a Role binding for this IdP (proposal #304), the UI can suggest these claims. `audience_hint` is the recommended `aud` value callers should request.
 
 ### Per-Issuer Audience Requirements
 
@@ -71,7 +71,7 @@ ADR-004's rule — an issuer with no audience restriction disables exchange rath
 Step 1 alone makes CI/CD workflows functional against the `_default` Role. Steps 2 and 3 are required before it is safe to enable in production.
 
 > [!IMPORTANT]
-> Until ADR-010 lands, every issuer added here can assume `_default`, whose ceiling is unlimited. A GitHub Actions workflow would receive the full permissions of whichever account the token's subject maps to. **Multi-issuer support without Roles widens the blast radius of any CI token to the user's entire account.** These two ADRs should ship together, or the issuer list should stay restricted to `auth.source.coop` until ADR-010 is ready.
+> Until proposal #304 lands, every issuer added here can assume `_default`, whose ceiling is unlimited. A GitHub Actions workflow would receive the full permissions of whichever account the token's subject maps to. **Multi-issuer support without Roles widens the blast radius of any CI token to the user's entire account.** These two ADRs should ship together, or the issuer list should stay restricted to `auth.source.coop` until proposal #304 is ready.
 
 ### Downstream Clients Enabled
 
@@ -119,7 +119,7 @@ This ADR ships in part (#237). These parts are not built:
 
 **Costs / Risks**
 
-- **Dangerous without ADR-010** (see the note above).
+- **Dangerous without proposal #304** (see the note above).
 - Each trusted issuer is a trust relationship: a compromised issuer, or one that lets a caller choose their own `sub`, can mint identities the proxy will accept.
 - Per-issuer audience configuration is more complex than a flat list and easy to get wrong; misconfiguration fails open toward accepting a token intended for another service.
 - Adding an issuer needs operator access — a governance decision, not self-service.
