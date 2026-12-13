@@ -17,11 +17,14 @@ These tests hit the live prod API, so they run nightly
 must not redden unrelated PRs.
 """
 
+import os
+
 import requests
 
 from stub_api import ACCOUNT, CONNECTION, PRODUCT, PRODUCT_JSON, ROUTES
 
-REAL_API = "https://source.coop"
+# CONTRACT_API_URL points the check at another deployment (a preview, a trial).
+REAL_API = (os.environ.get("CONTRACT_API_URL") or "https://source.coop").rstrip("/")
 
 # BackendAuth variants the proxy implements (src/backend_auth.rs). Anything
 # else deserializes to Unsupported and the proxy fails closed on the whole
