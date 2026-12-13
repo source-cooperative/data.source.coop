@@ -246,6 +246,6 @@ openssl rand -base64 32 | gh secret set SESSION_TOKEN_KEY --env production
 
 The next deploy picks it up.
 
-## Design Documents
+## Architecture Decisions
 
-See [`docs/plans/`](docs/plans/) for architecture and design documents.
+The decisions behind the proxy are recorded as ADRs in [source-cooperative/architecture](https://github.com/source-cooperative/architecture/tree/main/adrs). `ADR-0NN` in this repository's code, comments and docs names one of them.

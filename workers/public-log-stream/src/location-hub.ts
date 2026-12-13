@@ -35,7 +35,6 @@ export class LocationHub extends DurableObject<Env> {
   // everyone else is already seeing instead of an empty globe.
   private recent = new Map<string, { loc: Loc; at: number }>();
   private requestCount = 0;
-  private alarmScheduled = false;
   private sentIdle = false;
   private emitInterval: number;
   private maxProducts: number;
@@ -60,7 +59,7 @@ export class LocationHub extends DurableObject<Env> {
     return new Response("Not found", { status: 404 });
   }
 
-  private handleWebSocket(request: Request): Response {
+  private async handleWebSocket(request: Request): Promise<Response> {
     const upgradeHeader = request.headers.get("Upgrade");
     if (upgradeHeader !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
@@ -70,7 +69,7 @@ export class LocationHub extends DurableObject<Env> {
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
-    this.ensureAlarm();
+    await this.ensureAlarm();
 
     const locations = freshLocs(this.recent, Date.now(), SNAPSHOT_TTL_MS);
     if (locations.length > 0) {
@@ -96,22 +95,20 @@ export class LocationHub extends DurableObject<Env> {
 
     this.requestCount++;
     this.sentIdle = false;
-    this.ensureAlarm();
+    await this.ensureAlarm();
     return new Response("ok");
   }
 
+  // Storage is the source of truth for a pending alarm; a cached flag can drift.
+  // An alarm long past due is not going to fire, so it is replaced, not trusted.
   private async ensureAlarm(): Promise<void> {
-    if (!this.alarmScheduled) {
-      const currentAlarm = await this.ctx.storage.getAlarm();
-      if (currentAlarm == null) {
-        await this.ctx.storage.setAlarm(Date.now() + this.emitInterval);
-      }
-      this.alarmScheduled = true;
+    const at = await this.ctx.storage.getAlarm();
+    if (at == null || at < Date.now() - 10 * this.emitInterval) {
+      await this.ctx.storage.setAlarm(Date.now() + this.emitInterval);
     }
   }
 
   async alarm(): Promise<void> {
-    this.alarmScheduled = false;
     const clients = this.ctx.getWebSockets();
     const locs = buildLocs(this.colos, this.maxProducts);
     const now = Date.now();
@@ -151,7 +148,6 @@ export class LocationHub extends DurableObject<Env> {
     this.colos.clear();
     this.requestCount = 0;
     await this.ctx.storage.setAlarm(Date.now() + this.emitInterval);
-    this.alarmScheduled = true;
   }
 
   async webSocketMessage(
