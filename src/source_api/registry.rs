@@ -4,11 +4,13 @@ use multistore::api::response::BucketEntry;
 use multistore::error::ProxyError;
 use multistore::registry::{BucketRegistry, ResolvedBucket};
 use multistore::types::{Action, BucketConfig, ResolvedIdentity, S3Operation};
-use std::collections::HashMap;
 
-use crate::authz::{decide_backend_auth, is_write_action};
+use std::sync::{Arc, OnceLock};
 
-use super::types::DataConnectionDetails;
+use crate::authz::{ceiling_permits, decide_backend_auth, is_write_action};
+
+/// Pages of 100 an account's product list may span: 10,000 products.
+const MAX_PRODUCT_PAGES: usize = 100;
 
 /// Registry that resolves Source Cooperative products to multistore `BucketConfig`s
 /// by calling the Source Cooperative API.
@@ -17,6 +19,11 @@ pub struct SourceCoopRegistry {
     api_base_url: String,
     api_auth: crate::ApiAuth,
     pub(crate) request_id: String,
+    /// The principal this request's signature verified as, kept for analytics:
+    /// the gateway resolves it and hands it only to `get_bucket`. Shared with
+    /// the clones the gateway makes, and set once — a CopyObject resolves two
+    /// buckets with the same identity.
+    principal: Arc<OnceLock<String>>,
 }
 
 impl SourceCoopRegistry {
@@ -25,24 +32,42 @@ impl SourceCoopRegistry {
             api_base_url,
             api_auth,
             request_id,
+            principal: Arc::default(),
         }
     }
 
-    /// List products for an account via the Source API.
+    /// The verified principal of the request, once `get_bucket` has seen it;
+    /// `None` for an anonymous request or one refused before that.
+    pub fn principal(&self) -> Option<&str> {
+        self.principal.get().map(String::as_str)
+    }
+
+    /// List products for an account via the Source API, every page of it.
+    ///
+    /// At most `MAX_PRODUCT_PAGES` pages, so an API whose cursors never run
+    /// out fails the request instead of hanging it on endless calls.
     pub async fn list_products(&self, account: &str) -> Result<Vec<String>, ProxyError> {
-        let product_list = super::cache::get_or_fetch_product_list(
-            &self.api_base_url,
-            account,
-            &self.api_auth,
-            &self.request_id,
-            None,
-        )
-        .await?;
-        Ok(product_list
-            .products
-            .into_iter()
-            .map(|p| p.product_id)
-            .collect())
+        let mut ids = Vec::new();
+        let mut cursor = None;
+        for _ in 0..MAX_PRODUCT_PAGES {
+            let page = super::cache::get_or_fetch_product_list(
+                &self.api_base_url,
+                account,
+                &self.api_auth,
+                &self.request_id,
+                None,
+                cursor.as_deref(),
+            )
+            .await?;
+            ids.extend(page.items.into_iter().map(|p| p.product_id));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(ids);
+            }
+        }
+        Err(ProxyError::Internal(format!(
+            "product list for {account} ran past {MAX_PRODUCT_PAGES} pages"
+        )))
     }
 }
 
@@ -59,7 +84,23 @@ impl BucketRegistry for SourceCoopRegistry {
             .ok_or_else(|| ProxyError::BucketNotFound(name.to_string()))?;
 
         let subject = match identity {
-            ResolvedIdentity::Authenticated(auth) => Some(auth.principal_name.as_str()),
+            ResolvedIdentity::Authenticated(auth) => {
+                self.principal.get_or_init(|| auth.principal_name.clone());
+                // The Role ceiling goes first and is local (ADR-011): a session
+                // whose Role does not allow the action is refused before
+                // anything is fetched, with the AccessDenied every other
+                // refusal gets, so the answer says nothing about the product.
+                // Only this log line records why.
+                if !ceiling_permits(&auth.allowed_scopes, operation.action()) {
+                    tracing::info!(
+                        principal = %auth.principal_name,
+                        action = ?operation.action(),
+                        "refused by the Role ceiling"
+                    );
+                    return Err(ProxyError::AccessDenied);
+                }
+                Some(auth.principal_name.as_str())
+            }
             ResolvedIdentity::Anonymous => None,
         };
 
@@ -165,7 +206,7 @@ async fn resolve_product(
     .await?;
 
     // 4. Build BucketConfig
-    let (backend_type, mut backend_options) = build_backend_options(&connection.details)?;
+    let (backend_type, mut backend_options) = connection.details.backend_options()?;
 
     // A write needs the caller's product permissions; fetch them only for an
     // authenticated write, since reads never consult them and an anonymous write
@@ -231,7 +272,7 @@ async fn resolve_product(
 
     let config = BucketConfig {
         name: format!("{}{}{}", account, crate::BUCKET_SEPARATOR, product),
-        backend_type,
+        backend_type: backend_type.parse()?,
         backend_prefix,
         // Proxy-client-facing: Source Cooperative authorizes callers via its own
         // JWT (enforced upstream at the subject-scoped fetch), not S3 request
@@ -251,53 +292,4 @@ async fn resolve_product(
     );
 
     Ok(config)
-}
-
-/// Map a connection's raw `provider` to its multistore `backend_type`
-/// (`s3`/`az`/`gcs`) and the provider-specific `backend_options`. Doing the
-/// provider match once keeps the type and its options in a single source of
-/// truth. The GCS arm sets `bucket_name` (multistore's GCS store requires it,
-/// same as the s3 arm).
-fn build_backend_options(
-    details: &DataConnectionDetails,
-) -> Result<(String, HashMap<String, String>), ProxyError> {
-    let mut options = HashMap::new();
-    let backend_type = match details.provider.as_str() {
-        "s3" => {
-            if let Some(ref bucket) = details.bucket {
-                options.insert("bucket_name".to_string(), bucket.clone());
-            }
-            if let Some(ref region) = details.region {
-                options.insert("region".to_string(), region.clone());
-                options.insert(
-                    "endpoint".to_string(),
-                    format!("https://s3.{}.amazonaws.com", region),
-                );
-            }
-            "s3"
-        }
-        "az" | "azure" => {
-            if let Some(ref account_name) = details.account_name {
-                options.insert("account_name".to_string(), account_name.clone());
-            }
-            if let Some(ref container) = details.container_name {
-                options.insert("container_name".to_string(), container.clone());
-            }
-            "az"
-        }
-        "gcs" | "gs" => {
-            if let Some(ref bucket) = details.bucket {
-                options.insert("bucket_name".to_string(), bucket.clone());
-            }
-            "gcs"
-        }
-        other => {
-            return Err(ProxyError::Internal(format!(
-                "unsupported provider: {}",
-                other
-            )))
-        }
-    }
-    .to_string();
-    Ok((backend_type, options))
 }

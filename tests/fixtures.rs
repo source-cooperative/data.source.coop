@@ -71,12 +71,55 @@ fn restricted_product_fixture_is_not_public() {
 
 #[test]
 fn product_list_wrapper_parses() {
-    // The stub wraps the product fixture as {"products": [...]} for the
-    // account listing route; pin that wrapper shape too.
-    let json = format!(
-        r#"{{"products":[{}]}}"#,
-        include_str!("fixtures/product.json")
-    );
-    let l: SourceProductList = serde_json::from_str(&json).unwrap();
-    assert_eq!(l.products.len(), 1);
+    // The stub wraps the product fixture as a page, {"items": [...],
+    // "next_cursor": ...}, for the account listing route; pin that shape, and
+    // the unpaged {"products": [...]} the API answered with before it.
+    let product = include_str!("fixtures/product.json");
+    let page: SourceProductList =
+        serde_json::from_str(&format!(r#"{{"items":[{product}],"next_cursor":"abc"}}"#)).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next_cursor.as_deref(), Some("abc"));
+    let last: SourceProductList =
+        serde_json::from_str(&format!(r#"{{"items":[{product}],"next_cursor":null}}"#)).unwrap();
+    assert_eq!(last.next_cursor, None);
+    let unpaged: SourceProductList =
+        serde_json::from_str(&format!(r#"{{"products":[{product}]}}"#)).unwrap();
+    assert_eq!((unpaged.items.len(), unpaged.next_cursor), (1, None));
+}
+
+// ── backend_options: provider → (backend_type, multistore options) ──────────
+
+fn details(json: &str) -> types::DataConnectionDetails {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn s3_endpoint_derived_from_region_when_absent() {
+    let (backend_type, opts) = details(r#"{"provider":"s3","bucket":"b","region":"us-west-2"}"#)
+        .backend_options()
+        .unwrap();
+    assert_eq!(backend_type, "s3");
+    assert_eq!(opts["endpoint"], "https://s3.us-west-2.amazonaws.com");
+    assert_eq!(opts["region"], "us-west-2");
+    assert_eq!(opts["bucket_name"], "b");
+}
+
+#[test]
+fn explicit_endpoint_wins_over_region() {
+    // An S3-compatible connection (Cloudflare R2) carries region "auto"; deriving
+    // the endpoint from it yields the unresolvable https://s3.auto.amazonaws.com
+    // and every backend fetch dies at DNS (Cloudflare 1016 → 530 to the client).
+    let (_, opts) = details(
+        r#"{"provider":"s3","bucket":"b","region":"auto",
+            "endpoint":"https://acct.r2.cloudflarestorage.com"}"#,
+    )
+    .backend_options()
+    .unwrap();
+    assert_eq!(opts["endpoint"], "https://acct.r2.cloudflarestorage.com");
+    assert_eq!(opts["region"], "auto");
+}
+
+#[test]
+fn unsupported_provider_errors() {
+    assert!(details(r#"{"provider":"ftp"}"#).backend_options().is_err());
 }

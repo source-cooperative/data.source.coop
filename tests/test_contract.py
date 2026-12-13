@@ -17,19 +17,23 @@ These tests hit the live prod API, so they run nightly
 must not redden unrelated PRs.
 """
 
+import os
+
 import requests
 
 from stub_api import ACCOUNT, CONNECTION, PRODUCT, PRODUCT_JSON, ROUTES
 
-REAL_API = "https://source.coop"
+# CONTRACT_API_URL points the check at another deployment (a preview, a trial).
+REAL_API = (os.environ.get("CONTRACT_API_URL") or "https://source.coop").rstrip("/")
 
 # BackendAuth variants the proxy implements (src/backend_auth.rs). Anything
 # else deserializes to Unsupported and the proxy fails closed on the whole
 # connection — exactly the drift we want an early warning for.
 KNOWN_AUTH_TYPES = {"unsigned", "s3_web_identity_role"}
 
-# Providers the proxy's build_backend_options maps (src/source_api/registry.rs,
-# closed match). Anything else is ProxyError::Internal on every request.
+# Providers DataConnectionDetails::backend_options maps
+# (src/source_api/types.rs, closed match). Anything else is
+# ProxyError::Internal on every request.
 KNOWN_PROVIDERS = {"s3", "az", "azure", "gcs", "gs"}
 
 
@@ -71,12 +75,15 @@ def test_product_shape():
 
 
 def test_product_list_shape():
-    real = fetch(f"/api/v1/products/{ACCOUNT}")
+    # The proxy asks for pages of 100, as here. Until source.coop#590 deploys
+    # the API answers unpaged, as {"products": [...]}, which the proxy also reads.
+    real = fetch(f"/api/v1/products/{ACCOUNT}?limit=100")
     stub = ROUTES[f"/api/v1/products/{ACCOUNT}"]
-    assert json_type(real.get("products")) == "array", "products list missing"
-    matches = [p for p in real["products"] if p.get("product_id") == PRODUCT]
+    items = real.get("items", real.get("products"))
+    assert json_type(items) == "array", "items list missing"
+    matches = [p for p in items if p.get("product_id") == PRODUCT]
     assert matches, f"product {PRODUCT} missing from real list response"
-    assert_shape_subset(stub["products"][0], matches[0], "products[]")
+    assert_shape_subset(stub["items"][0], matches[0], "items[]")
 
 
 def test_data_connection_shape():
