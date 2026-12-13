@@ -1,14 +1,13 @@
-# CLAUDE.md
+# data.source.coop
 
-## Writing ADRs (`adrs/`)
+## ADRs live elsewhere
 
-Write ADRs in ASD-STE100 (Simplified Technical English). Keep them short.
+Architecture Decision Records are in
+[source-cooperative/architecture](https://github.com/source-cooperative/architecture)
+(`adrs/`), not in this repository. `ADR-0NN` in code, comments, tests and the
+README names an ADR there. Do not add an `adrs/` directory here.
 
-- Use short sentences. Use about 20 words for a step and 25 for a description.
-- Give one idea to each sentence. Use active voice and simple present tense.
-- Give each term one meaning. Define it once, on first use, and do not use a second word for it.
-- Do not use idioms, metaphors, or filler. Do not stack nouns. Do not put long asides in parentheses.
-- State each decision once. Do not repeat it in Consequences, Alternatives, or Open Questions.
-- Cut Benefits that restate the Decision. Cut Alternatives that no reader would suggest.
-- Compare length with the sibling ADRs. ADR-008 (about 2,200 words) is the longest. Explain any ADR that is longer.
-- Mark a number as an estimate when you did not measure it. Do not state a guess as a fact.
+A change that moves a decision needs a new ADR, or an amendment to the one it
+supersedes, as a PR in that repository. A change that only implements a decision
+leaves the ADR alone, but if the ADR has a "Not Built" section, update it in that
+repository. Read the architecture repository's `CLAUDE.md` before writing an ADR.
