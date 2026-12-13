@@ -248,4 +248,6 @@ The next deploy picks it up.
 
 ## Design Documents
 
-See [`docs/plans/`](docs/plans/) for architecture and design documents.
+The decisions behind the proxy are recorded as ADRs in [source-cooperative/architecture](https://github.com/source-cooperative/architecture/tree/main/adrs). `ADR-0NN` in this repository's code, comments and docs names one of them.
+
+See [`docs/plans/`](docs/plans/) for other design documents.
