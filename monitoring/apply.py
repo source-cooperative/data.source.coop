@@ -11,6 +11,11 @@ alone and deletes those no longer listed.
 Anything else on the account, such as the auto-created budget alert, is left
 alone.
 
+A policy may carry an "issues_automation" ({"service", "after_occurrences"}).
+Workers Issues only notifies through an automation that points at a policy, so
+without one a workers_observability_real_time_issue policy never fires. Those
+automations are reconciled by name the same way, after the policies.
+
 Env: CLOUDFLARE_API_TOKEN (needs Account > Notifications > Edit), CLOUDFLARE_ACCOUNT_ID,
 ALERTS_SLACK_WEBHOOK_URL (every policy), ALERTS_EMAIL (comma-separated,
 added to "page" policies; optional).
@@ -103,14 +108,45 @@ def body_for(definition, webhook_id, emails):
     return body
 
 
+def automation_body(definition, policy_id):
+    a = definition["issues_automation"]
+    return {
+        "name": definition["name"],
+        "policyId": policy_id,
+        "service": a["service"],
+        "afterOccurrences": a.get("after_occurrences", 1),
+        "enabled": True,
+    }
+
+
+def plan_automations(bodies, existing):
+    """Like `plan`, for automations: `bodies` and `existing` are name -> request body / API automation."""
+    actions = []
+    for name, body in bodies.items():
+        cur = existing.get(name)
+        if cur is None:
+            actions.append(("create", name, None))
+        elif (cur["ansPolicyId"], cur["service"], cur["threshold"], cur["enabled"]) == (
+            body["policyId"], body["service"], body["afterOccurrences"], body["enabled"]
+        ):
+            actions.append(("unchanged", name, cur["id"]))
+        else:
+            actions.append(("update", name, cur["id"]))
+    actions += [("delete", name, a["id"]) for name, a in sorted(existing.items()) if name not in bodies]
+    return actions
+
+
 class Cloudflare:
     def __init__(self, token, account_id):
         self.token = token
         self.base = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/alerting/v3"
+        self.issues = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/observability/issues"
 
     def __call__(self, method, path, body=None):
+        # Paths under /automations belong to the Workers Issues API, the rest to alerting/v3.
+        base = self.issues if path.startswith("/automations") else self.base
         req = urllib.request.Request(
-            self.base + path,
+            base + path,
             method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
@@ -130,6 +166,10 @@ class Cloudflare:
             # firing forever, untouched by apply.
             raise SystemExit(f"duplicate owned policies on the account, delete the extras: {dupes}")
         return {p["name"]: p for p in ours}
+
+    def our_automations(self):
+        listed = (self("GET", "/automations") or {}).get("automations", [])
+        return {a["name"]: a for a in listed if a["name"].startswith(PREFIX)}
 
     def webhook_id(self):
         return next((h["id"] for h in self("GET", "/destinations/webhooks") or [] if h["name"] == WEBHOOK_NAME), None)
@@ -170,16 +210,33 @@ def main(argv):
     actions = plan(bodies, cf.our_policies())
     for action, name, _ in actions:
         print(f"{action:9} {name}")
-    if cmd == "plan":
-        return
+    if cmd == "apply":
+        for action, name, policy_id in actions:
+            if action == "create":
+                cf("POST", "/policies", bodies[name])
+            elif action == "update":
+                cf("PUT", f"/policies/{policy_id}", bodies[name])
+            elif action == "delete":
+                cf("DELETE", f"/policies/{policy_id}")
 
-    for action, name, policy_id in actions:
+    # Automations need their policy's id, so they follow the policies. `plan`
+    # may not have one yet (policy still to create) and uses a placeholder.
+    policy_ids = {n: p["id"] for n, p in cf.our_policies().items()}
+    auto_bodies = {
+        d["name"]: automation_body(d, policy_ids.get(d["name"], "<new policy>"))
+        for d in definitions
+        if "issues_automation" in d
+    }
+    for action, name, auto_id in plan_automations(auto_bodies, cf.our_automations()):
+        print(f"{action:9} automation {name}")
+        if cmd != "apply":
+            continue
         if action == "create":
-            cf("POST", "/policies", bodies[name])
+            cf("POST", "/automations", auto_bodies[name])
         elif action == "update":
-            cf("PUT", f"/policies/{policy_id}", bodies[name])
+            cf("PUT", f"/automations/{auto_id}", auto_bodies[name])
         elif action == "delete":
-            cf("DELETE", f"/policies/{policy_id}")
+            cf("DELETE", f"/automations/{auto_id}")
 
 
 if __name__ == "__main__":

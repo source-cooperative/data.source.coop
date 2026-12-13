@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from apply import MAX_SQL_MONITORS, PREFIX,body_for, load_definitions, plan
+from apply import MAX_SQL_MONITORS, PREFIX, automation_body, body_for, load_definitions, plan, plan_automations
 
 
 A, B, STALE = PREFIX + "a", PREFIX + "b", PREFIX + "stale"
@@ -55,6 +55,18 @@ def test_email_only_on_page_and_severity_never_sent():
     assert body_for(notify, "w", ["ops@x"])["mechanisms"] == {"webhooks": [{"id": "w"}]}
     assert "severity" not in body_for(page, "w", [])
     assert body_for(page, "w", [])["enabled"] is True
+
+
+def test_issues_automation_reconciles_by_name():
+    d = {"name": A, "severity": "page", "issues_automation": {"service": "w"}}
+    assert "issues_automation" not in body_for(d, "wh", [])  # never sent to the policy API
+    body = automation_body(d, "p1")
+    assert body == {"name": A, "policyId": "p1", "service": "w", "afterOccurrences": 1, "enabled": True}
+    api = {"id": "x", "name": A, "ansPolicyId": "p1", "service": "w", "threshold": 1, "enabled": True}
+    assert plan_automations({A: body}, {A: api}) == [("unchanged", A, "x")]
+    assert plan_automations({A: body}, {A: dict(api, threshold=5)}) == [("update", A, "x")]
+    assert plan_automations({A: body}, {}) == [("create", A, None)]
+    assert plan_automations({}, {A: api}) == [("delete", A, "x")]
 
 
 def test_repo_definitions_load():
