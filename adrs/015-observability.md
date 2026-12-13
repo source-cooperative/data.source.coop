@@ -62,7 +62,7 @@ To trace a particular request, the intended mechanism is a zone **Trace Rule** t
 
 ### Workers Issues is enabled in production
 
-Issues is on for production only. The alert that turns Issues into notifications (M1, below) is an Issues automation, and `monitors.json` scopes it to `source-data-proxy`, so staging and previews would not page. Issues stays off there because no alert uses it.
+Issues is on for production only. The alert that turns Issues into notifications (M1, below) applies to every Worker in the account and can't be filtered, so Issues in staging or previews would page operators for test failures.
 
 Issues groups uncaught exceptions, failed invocations, 5xx responses and `console.error` lines. It recovers what dropping invocation logs would otherwise lose: a record of invocations that fail outright, before the proxy can log anything. It doesn't count 4xx responses, which are ~41% of production traffic.
 
@@ -133,7 +133,7 @@ An alert does not repeat for every failed request:
 
 | | Alert | Severity | Watches | Fires when | Kind and location |
 |---|---|---|---|---|---|
-| M1 | Worker issues | page | Workers Issues (`workers_observability_real_time_issue`) | a new issue group opens | Platform Notification plus an Issues automation, `monitors.json` |
+| M1 | Worker issues | page | Workers Issues (`workers_observability_real_time_issue`) | a new issue group opens | Platform Notification, `monitors.json` |
 | M2 | Error-rate SLO | page | Analytics Engine: requests with `double2 >= 500` against all requests | under 99.9% success over both the last 10 min and the last hour, with at least 1,000 requests (today: ~99.99%) | SQL Monitor, `monitors.json` |
 | M3 | Access denied | notify | Analytics Engine: share of requests answering 403 | above 0.5% over 15 min (2026-11-11 to 14: at most 0.35% in any 15 min) | SQL Monitor, `monitors.json` |
 | M4 | Outside uptime check and status page | page | Upptime in `status.source.coop`, every 5 min from GitHub: the website, the proxy, a real object read, the proxy's OIDC discovery document and Ory sign-in | a check fails, returns an unexpected body, or exceeds 5 s | Upptime, `status.source.coop` |
@@ -141,8 +141,6 @@ An alert does not repeat for every failed request:
 | M6 | Credential exchange failures | page | Workers Logs (`logs.workersLogs`): WARN/ERROR lines on `/.sts`, excluding `rate_limited` | more than 50 in 10 min (today: none) | SQL Monitor, `monitors.json` |
 | M7 | Latency | notify | Analytics Engine: p99 of `double3` (`duration_ms`) for GET and HEAD requests, weighted by `sampleInterval` | above 5 s over 15 min (2026-11-11 to 14: median ~0.9 s, 95th percentile ~1.1 s) | SQL Monitor, `monitors.json` |
 | M8 | Analytics rows | notify | Analytics Engine `COUNT(*)`, which the SQL API weights by `sampleInterval` (estimated requests) | fewer than 10,000 in 15 min (2026-11-11 to 14, settled: ~530,000 on average; at evaluation time read as low as ~38,000 on 2026-11-14/15 weekend nights, see below) | SQL Monitor, `monitors.json` |
-
-M1 needs two objects: the Platform Notification policy holds the destinations, and an **Issues automation** (Worker › Issues › Automations) makes Issues notify through it. Without the automation M1 sends nothing. M1 sent nothing from 2026-11-13 until #283 for this reason. `apply.py` creates it from the policy's `issues_automation` entry, one notification per new issue group.
 
 M2, M3, M6, M7 and M8 are SQL Monitors (`custom_analytics`). Cloudflare allows at most five per account, counting any made in the dashboard, and `apply.py` refuses a file with more. Those five slots went to the alerts nothing else replaces: a sixth, M8 Log volume (proxy log lines in Workers Logs), was dropped, so a runaway in billable log lines is caught only by the account's billing budget alert, which also posts to `#devops (Slack)`. Each runs one query on a schedule and compares a single number, so none of them can break results down by product or by Cloudflare location. M2, M3 and M7 query Analytics Engine, which deliberately skips `/.well-known` and `/.sts` (ADR-008); M6 exists because of that gap. Thresholds are set from production values measured on 2026-11-14 (the "today" figures above) and replayed against 2026-11-11 to 14 (the dated figures); revisit them as traffic changes.
 
