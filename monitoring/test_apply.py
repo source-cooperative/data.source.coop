@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from apply import MAX_SQL_MONITORS, PREFIX, automation_body, body_for, load_definitions, plan, plan_automations
+from apply import MAX_SQL_MONITORS, PREFIX, automation_body, body_for, load_definitions, plan
 
 
 A, B, STALE = PREFIX + "a", PREFIX + "b", PREFIX + "stale"
@@ -62,11 +62,11 @@ def test_issues_automation_reconciles_by_name():
     assert "issues_automation" not in body_for(d, "wh", [])  # never sent to the policy API
     body = automation_body(d, "p1")
     assert body == {"name": A, "policyId": "p1", "service": "w", "afterOccurrences": 1, "enabled": True}
-    api = {"id": "x", "name": A, "ansPolicyId": "p1", "service": "w", "threshold": 1, "enabled": True}
-    assert plan_automations({A: body}, {A: api}) == [("unchanged", A, "x")]
-    assert plan_automations({A: body}, {A: dict(api, threshold=5)}) == [("update", A, "x")]
-    assert plan_automations({A: body}, {}) == [("create", A, None)]
-    assert plan_automations({}, {A: api}) == [("delete", A, "x")]
+    cur = dict(body, id="x")
+    assert plan({A: body}, {A: cur}) == [("unchanged", A, "x")]
+    assert plan({A: body}, {A: dict(cur, afterOccurrences=5)}) == [("update", A, "x")]
+    assert plan({A: body}, {}) == [("create", A, None)]
+    assert plan({}, {A: cur}) == [("delete", A, "x")]
 
 
 def test_repo_definitions_load():

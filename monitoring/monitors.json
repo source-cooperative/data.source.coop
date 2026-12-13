@@ -6,7 +6,7 @@
       "alert_type": "workers_observability_real_time_issue",
       "description": "A new Workers Issue: an uncaught exception, failed invocation, 5xx response or ERROR line in source-data-proxy. See ADR-015, Monitors.",
       "filters": {},
-      "issues_automation": { "service": "source-data-proxy", "after_occurrences": 1 }
+      "issues_automation": { "service": "source-data-proxy" }
     },
     {
       "name": "data-proxy: M2 Error-rate SLO",
