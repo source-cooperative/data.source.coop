@@ -149,13 +149,17 @@ class Cloudflare:
         return {p["name"]: p for p in ours}
 
     def our_automations(self):
-        listed = (self("GET", AUTOMATIONS) or {}).get("automations", [])
+        listed = [a for a in (self("GET", AUTOMATIONS) or {}).get("automations", []) if a["name"].startswith(PREFIX)]
+        names = [a["name"] for a in listed]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            # As for policies: a name -> automation map would hide the extras, which keep notifying.
+            raise SystemExit(f"duplicate owned automations on the account, delete the extras: {dupes}")
         # Renamed to the request-body fields so `plan` can compare them.
         return {
             a["name"]: {"id": a["id"], "name": a["name"], "policyId": a["ansPolicyId"], "service": a["service"],
                         "afterOccurrences": a["threshold"], "enabled": a["enabled"]}
             for a in listed
-            if a["name"].startswith(PREFIX)
         }
 
     def webhook_id(self):
@@ -202,14 +206,20 @@ def main(argv):
                 method = {"create": "POST", "update": "PUT", "delete": "DELETE"}[action]
                 cf(method, path if action == "create" else f"{path}/{obj_id}", wanted.get(name))
 
+    # An automation points at its policy, so drop the stale ones before the
+    # policies they reference are deleted.
+    automations = cf.our_automations()
+    wanted_autos = {d["name"] for d in definitions if "issues_automation" in d}
+    stale = [("delete", n, a["id"]) for n, a in sorted(automations.items()) if n not in wanted_autos]
+    run("automation ", AUTOMATIONS, {}, stale)
     run("", ALERTING + "/policies", bodies, plan(bodies, cf.our_policies()))
-    # Automations need their policy's id, so they follow the policies. `plan` has
-    # none for a policy it would create (None, which reads as a create anyway).
+    # Creates and updates need their policy's id, so they follow the policies. `plan`
+    # has none for a policy it would create (None, which reads as a create anyway).
     policy_ids = {n: p["id"] for n, p in cf.our_policies().items()}
     auto_bodies = {
         d["name"]: automation_body(d, policy_ids.get(d["name"])) for d in definitions if "issues_automation" in d
     }
-    run("automation ", AUTOMATIONS, auto_bodies, plan(auto_bodies, cf.our_automations()))
+    run("automation ", AUTOMATIONS, auto_bodies, [a for a in plan(auto_bodies, automations) if a[0] != "delete"])
 
 
 if __name__ == "__main__":
