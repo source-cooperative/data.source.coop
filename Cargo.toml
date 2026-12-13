@@ -105,9 +105,12 @@ web-sys = { version = "0.3", features = [
 worker = { version = "=0.7.5", features = ["http"] }
 worker-macros = { version = "=0.7.5", features = ["http"] }
 
-# worker-macros (a proc-macro, built for the host) uses syn's `full` items
-# (ItemFn, ...) without enabling the feature itself; it relied on another crate
-# sharing syn 2. Enable it via the host-side dependency graph so a lockfile bump
-# that moves those crates to syn 3 can't break the build.
+# Deliberately "unused" (there is no build.rs): do not remove it as dead.
+# worker-macros 0.7.5 (a proc-macro, built for the host) uses syn's `full`
+# items (ItemFn, ...) without enabling the feature itself; it relied on another
+# crate sharing syn 2. Cargo unifies features across the host graph, so this
+# entry supplies `full`. Drop it once worker-macros enables the feature itself
+# (check on each worker bump; remove and run `cargo check --target
+# wasm32-unknown-unknown`).
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
