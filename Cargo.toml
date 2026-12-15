@@ -35,6 +35,10 @@ name = "fixtures"
 path = "tests/fixtures.rs"
 
 [[test]]
+name = "freshness"
+path = "tests/freshness.rs"
+
+[[test]]
 name = "cache_control"
 path = "tests/cache_control.rs"
 
