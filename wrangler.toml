@@ -76,10 +76,12 @@ head_sampling_rate = 1
 invocation_logs = false
 persist = true
 
-# ~6 automatic spans per request; at 1% that is still ~330k traced requests/day.
+# ~6 automatic spans per request (~1.6 KB each). At ~170M requests/day
+# (2026-12-15) 0.2% is ~340k traced requests/day and ~3.3 GB/day, the sample
+# ADR-015 sized at 1% of ~33M/day. Lower it again if traffic keeps growing.
 [observability.traces]
 enabled = true
-head_sampling_rate = 0.01
+head_sampling_rate = 0.002
 persist = true
 
 [[analytics_engine_datasets]]
