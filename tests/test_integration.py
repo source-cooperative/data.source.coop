@@ -22,6 +22,13 @@ def test_index():
     assert "Source Cooperative Data Proxy" in resp.text
 
 
+def test_index_head():
+    # Uptime monitors probe the root with HEAD; it must answer like GET.
+    resp = requests.head(f"{PROXY_URL}/")
+    assert resp.status_code == 200
+    assert resp.content == b""
+
+
 def test_anonymous_write_denied():
     # Writes route through the gateway and are authorized there. An
     # unauthenticated write to a real product is denied at the gate (403),
