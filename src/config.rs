@@ -180,6 +180,17 @@ fn build_config(env: &Env) -> AppConfig {
         }
     });
 
+    // Time to first byte allowed a backend read before it is retried once
+    // (#294). See `crate::read_retry`.
+    let var = env
+        .var("BACKEND_TTFB_TIMEOUT_MS")
+        .ok()
+        .map(|v| v.to_string());
+    let (backend_ttfb_timeout, warning) = crate::read_retry::ttfb_timeout(var.as_deref());
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+
     AppConfig {
         api_base_url,
         oidc,
@@ -190,6 +201,7 @@ fn build_config(env: &Env) -> AppConfig {
         sts_max_session_duration_secs,
         ip_hash_salt,
         default_cache_control,
+        backend_ttfb_timeout,
     }
 }
 
@@ -222,6 +234,10 @@ pub struct AppConfig {
     /// (set blank) disables the behaviour. Never overrides a value the backend
     /// already sent, and credentialed reads get `private, no-cache` instead.
     pub default_cache_control: Option<String>,
+    /// Time to first byte allowed a backend `GET`/`HEAD` before it is sent
+    /// once more, from `BACKEND_TTFB_TIMEOUT_MS`. Defaults to 10 s; `None`
+    /// (set to `0`) forwards reads unbounded. See `crate::read_retry`.
+    pub backend_ttfb_timeout: Option<std::time::Duration>,
 }
 
 pub struct OidcConfig {

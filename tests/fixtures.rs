@@ -60,6 +60,22 @@ fn write_probe_connection_fixture_is_federated() {
 }
 
 #[test]
+fn hang_probe_fixtures_point_at_the_stub_s3_unsigned() {
+    let p: SourceProduct =
+        serde_json::from_str(include_str!("fixtures/product_hang_probe.json")).unwrap();
+    assert!(p.is_public());
+    assert!(p.metadata.mirrors.contains_key(&p.metadata.primary_mirror));
+    let c: DataConnection =
+        serde_json::from_str(include_str!("fixtures/data_connection_hang_probe.json")).unwrap();
+    assert_eq!(c.authentication, BackendAuth::Unsigned);
+    assert_eq!(
+        c.details.endpoint.as_deref(),
+        Some("http://localhost:9001"),
+        "reads must reach the stub's hanging S3, not AWS"
+    );
+}
+
+#[test]
 fn restricted_product_fixture_is_not_public() {
     let p: SourceProduct =
         serde_json::from_str(include_str!("fixtures/product_restricted.json")).unwrap();

@@ -50,6 +50,10 @@ path = "tests/trace.rs"
 name = "location_batch"
 path = "tests/location_batch.rs"
 
+[[test]]
+name = "read_retry"
+path = "tests/read_retry.rs"
+
 [dependencies]
 # Multistore
 multistore = { version = "0.8.0", features = ["azure", "gcp"] }
@@ -75,6 +79,10 @@ base64 = "0.22"
 # Tracing
 tracing = "0.1"
 
+# Racing a backend read or an issuer's key fetch against a timer
+# (`read_retry`, `fetch_keys`); already in the tree via worker.
+futures-util = { version = "0.3", default-features = false }
+
 # Wasm-only dependencies (Cloudflare Workers runtime)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Pulled in transitively via object_store -> rand. getrandom doesn't support
@@ -92,9 +100,10 @@ multistore-cf-workers = { version = "0.8.0", features = ["azure", "gcp"] }
 # unnecessary here. The `form` feature gates `.form()`, which the STS
 # `post_form` call in FetchHttpExchange needs.
 reqwest = { version = "0.13", default-features = false, features = ["form"] }
-# Racing an issuer's key fetch against a timeout (`fetch_keys`); already in
-# the tree via worker.
-futures-util = { version = "0.3", default-features = false }
+# Named by `read_retry::ReadRetryBackend`, which implements multistore's
+# `ProxyBackend`; both already in the tree via multistore.
+bytes = "1"
+object_store = { version = "0.14", default-features = false }
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
@@ -116,5 +125,8 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # entry supplies `full`. Drop it once worker-macros enables the feature itself
 # (check on each worker bump; remove and run `cargo check --target
 # wasm32-unknown-unknown`).
+[dev-dependencies]
+futures-executor = "0.3"
+
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
