@@ -70,6 +70,30 @@ fn restricted_product_fixture_is_not_public() {
 }
 
 #[test]
+fn only_public_and_unlisted_products_are_edge_cacheable() {
+    let product = |visibility: &str, disabled: bool| -> SourceProduct {
+        let mut p: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/product.json")).unwrap();
+        p["visibility"] = visibility.into();
+        p["disabled"] = disabled.into();
+        serde_json::from_value(p).unwrap()
+    };
+    assert!(product("public", false).is_edge_cacheable());
+    let unlisted = product("unlisted", false);
+    assert!(unlisted.is_edge_cacheable());
+    assert!(
+        !unlisted.is_public(),
+        "unlisted stays private to downstream caches"
+    );
+    assert!(!product("restricted", false).is_edge_cacheable());
+    assert!(!product("something-new", false).is_edge_cacheable());
+    assert!(!product("public", true).is_edge_cacheable());
+    let restricted: SourceProduct =
+        serde_json::from_str(include_str!("fixtures/product_restricted.json")).unwrap();
+    assert!(!restricted.is_edge_cacheable());
+}
+
+#[test]
 fn product_list_wrapper_parses() {
     // The stub wraps the product fixture as a page, {"items": [...],
     // "next_cursor": ...}, for the account listing route; pin that shape, and

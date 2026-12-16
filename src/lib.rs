@@ -31,14 +31,15 @@ use analytics::log_analytics;
 use futures_util::future::Either;
 use handlers::{AccountListHandler, IndexHandler};
 use multistore::api::response::ErrorResponse;
+use multistore::chunk_cache::ChunkCacheConfig;
 use multistore::error::ProxyError;
 use multistore::proxy::{GatewayResponse, ProxyGateway};
 use multistore::route_handler::{ProxyResult, RequestInfo};
 use multistore::router::Router;
 use multistore::types::TemporaryCredentials;
 use multistore_cf_workers::{
-    collect_js_body, GatewayResponseExt, NoopCredentialRegistry, RequestParts, WorkerBackend,
-    WorkerSubscriber,
+    collect_js_body, ChunkCache, GatewayResponseExt, NoopCredentialRegistry, RequestParts,
+    WorkerBackend, WorkerSubscriber,
 };
 use multistore_oidc_provider::backend_auth::{AwsBackendAuth, MaybeOidcAuth};
 use multistore_oidc_provider::route_handler::OidcRouterExt;
@@ -200,6 +201,8 @@ async fn handle(
     trace: &TraceContext,
 ) -> Result<web_sys::Response> {
     console_error_panic_hook::set_once();
+    // Shared with the chunk cache, which writes in `waitUntil`.
+    let ctx = std::sync::Arc::new(ctx);
     let max_level = init_tracing(&env);
     let config = load_config(&env);
 
@@ -414,8 +417,14 @@ async fn handle(
         .clone();
     let backend_auth = MaybeOidcAuth::Enabled(Box::new(AwsBackendAuth::new(provider)));
 
+    // Ranged reads of edge-cacheable products (public and unlisted) are served
+    // from aligned chunks in the data center's cache (#188). Authorization and
+    // analytics still run on every request; only the backend fetch is skipped.
+    let backend = WorkerBackend::default()
+        .with_chunk_cache(ChunkCache::new(ChunkCacheConfig::default()).with_context(ctx.clone()));
+
     let gateway = ProxyGateway::new(
-        WorkerBackend,
+        backend,
         MappedRegistry::new(registry.clone(), mapping.clone()),
         NoopCredentialRegistry,
         None,
