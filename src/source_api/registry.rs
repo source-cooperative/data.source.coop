@@ -280,6 +280,9 @@ async fn resolve_product(
         // does its own authz. Always true, including for private/federated
         // connections (whose backend auth is handled separately above).
         anonymous_access: true,
+        // Ranged reads of public and unlisted products are served from the
+        // edge chunk cache; restricted products always go to the backend.
+        cacheable: source_product.is_edge_cacheable(),
         allowed_roles: vec![],
         backend_options,
     };
