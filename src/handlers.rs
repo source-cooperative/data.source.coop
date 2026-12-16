@@ -6,7 +6,9 @@
 use multistore::api::list::parse_list_query_params;
 use multistore::api::response::{ErrorResponse, ListBucketResult, ListCommonPrefix};
 use multistore::error::ProxyError;
-use multistore::route_handler::{ProxyResult, RequestInfo, RouteHandler, RouteHandlerFuture};
+use multistore::route_handler::{
+    ProxyResponseBody, ProxyResult, RequestInfo, RouteHandler, RouteHandlerFuture,
+};
 
 use crate::pagination::paginate_prefixes;
 use crate::source_api::SourceCoopRegistry;
@@ -15,20 +17,23 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ── IndexHandler ────────────────────────────────────────────────────
 
-/// Returns a version string for `GET /`.
+/// Returns a version string for `GET /`, and the same headers with no body
+/// for `HEAD /`. Uptime monitors probe the root with `HEAD`; left to the
+/// gateway it is an unsupported S3 operation, a 400 and a WARN line each time.
 pub struct IndexHandler;
 
 impl RouteHandler for IndexHandler {
     fn handle<'a>(&'a self, req: &'a RequestInfo<'a>) -> RouteHandlerFuture<'a> {
         Box::pin(async move {
-            if req.method == http::Method::GET {
-                Some(ProxyResult::json(
-                    200,
-                    format!("Source Cooperative Data Proxy v{}", VERSION),
-                ))
-            } else {
-                None
+            if req.method != http::Method::GET && req.method != http::Method::HEAD {
+                return None;
             }
+            let mut result =
+                ProxyResult::json(200, format!("Source Cooperative Data Proxy v{}", VERSION));
+            if req.method == http::Method::HEAD {
+                result.body = ProxyResponseBody::Empty;
+            }
+            Some(result)
         })
     }
 }
