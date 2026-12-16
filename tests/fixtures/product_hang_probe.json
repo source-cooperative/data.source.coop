@@ -1,0 +1,14 @@
+{
+  "product_id": "hang-probe",
+  "disabled": false,
+  "visibility": "public",
+  "metadata": {
+    "mirrors": {
+      "ci-hang-probe": {
+        "connection_id": "ci-hang-probe",
+        "prefix": "ci-tests/hang-probe/"
+      }
+    },
+    "primary_mirror": "ci-hang-probe"
+  }
+}

@@ -117,6 +117,7 @@ Set in `wrangler.toml` or via the Cloudflare dashboard:
 | `OIDC_PROVIDER_KID`          | `data-proxy-1`              | Key ID for the active signing key                                                                                                  |
 | `OIDC_PROVIDER_KID_PREVIOUS` | —                           | Key ID for the previous key (during rotation)                                                                                      |
 | `DEFAULT_CACHE_CONTROL`      | `no-cache`                  | `Cache-Control` added to read responses of public products whose backend sets neither `Cache-Control` nor `Expires`. Non-public products are always `private` (backend `public`/`s-maxage` dropped; `private, no-cache` when the backend sets nothing), and `/.sts` is always `no-store`, whatever this is set to. Empty (or all-whitespace) string = send no default; an invalid header value falls back to `no-cache` |
+| `BACKEND_TTFB_TIMEOUT_MS`    | `10000`                     | Milliseconds a backend `GET`/`HEAD` may take to return response headers before it is abandoned and sent once more (#294). A second miss answers `503`. Bodies still stream unbounded; writes are never retried. `0` turns the bound and the retry off; a non-integer falls back to `10000` |
 
 ### Bindings
 

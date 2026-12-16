@@ -24,6 +24,9 @@ LOG_LEVEL = "WARN"
 # revalidate-before-reuse, so a re-published object is never served stale (the
 # proxy already answers If-None-Match with a 304). Set to "" to send no header.
 # DEFAULT_CACHE_CONTROL = "no-cache"
+# Time to first byte allowed a backend GET/HEAD before it is sent once more
+# (#294). Unset -> 10000 ms. "0" turns the bound and the retry off.
+# BACKEND_TTFB_TIMEOUT_MS = "10000"
 OIDC_PROVIDER_ISSUER = "https://data.source.coop" 
 OIDC_PROVIDER_KID = "data-proxy-1" 
 # Platform identity providers, each with the audiences its tokens must carry.

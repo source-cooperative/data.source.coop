@@ -20,6 +20,7 @@ mod location_batch;
 mod object_path;
 mod pagination;
 mod platform;
+mod read_retry;
 mod source_api;
 mod sts;
 mod trace;
@@ -414,8 +415,12 @@ async fn handle(
         .clone();
     let backend_auth = MaybeOidcAuth::Enabled(Box::new(AwsBackendAuth::new(provider)));
 
+    let backend = read_retry::ReadRetryBackend {
+        inner: WorkerBackend,
+        ttfb_timeout: config.backend_ttfb_timeout,
+    };
     let gateway = ProxyGateway::new(
-        WorkerBackend,
+        backend,
         MappedRegistry::new(registry.clone(), mapping.clone()),
         NoopCredentialRegistry,
         None,
