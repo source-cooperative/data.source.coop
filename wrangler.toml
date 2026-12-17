@@ -27,6 +27,9 @@ LOG_LEVEL = "WARN"
 # Time to first byte allowed a backend GET/HEAD before it is sent once more
 # (#294). Unset -> 10000 ms. "0" turns the bound and the retry off.
 # BACKEND_TTFB_TIMEOUT_MS = "10000"
+# Random delay before a backend 503 on a GET/HEAD is sent once more (#311):
+# "MIN-MAX" or "MS". Unset -> "50-250". "off" relays the 503 as it is.
+# BACKEND_503_RETRY_DELAY_MS = "50-250"
 OIDC_PROVIDER_ISSUER = "https://data.source.coop" 
 OIDC_PROVIDER_KID = "data-proxy-1" 
 # Platform identity providers, each with the audiences its tokens must carry.

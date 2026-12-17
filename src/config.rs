@@ -191,6 +191,18 @@ fn build_config(env: &Env) -> AppConfig {
         tracing::warn!("{warning}");
     }
 
+    // Delay before a backend 503 on a read is retried once (#311). See
+    // `crate::read_retry`.
+    let var = env
+        .var("BACKEND_503_RETRY_DELAY_MS")
+        .ok()
+        .map(|v| v.to_string());
+    let (backend_unavailable_delay, warning) =
+        crate::read_retry::unavailable_retry_delay(var.as_deref());
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+
     AppConfig {
         api_base_url,
         oidc,
@@ -202,6 +214,7 @@ fn build_config(env: &Env) -> AppConfig {
         ip_hash_salt,
         default_cache_control,
         backend_ttfb_timeout,
+        backend_unavailable_delay,
     }
 }
 
@@ -238,6 +251,11 @@ pub struct AppConfig {
     /// once more, from `BACKEND_TTFB_TIMEOUT_MS`. Defaults to 10 s; `None`
     /// (set to `0`) forwards reads unbounded. See `crate::read_retry`.
     pub backend_ttfb_timeout: Option<std::time::Duration>,
+    /// Range of the random delay before a backend `503` on a `GET`/`HEAD` is
+    /// sent once more, from `BACKEND_503_RETRY_DELAY_MS`. Defaults to
+    /// 50–250 ms; `None` (set to `off`) relays the `503`. See
+    /// `crate::read_retry`.
+    pub backend_unavailable_delay: Option<crate::read_retry::DelayRange>,
 }
 
 pub struct OidcConfig {

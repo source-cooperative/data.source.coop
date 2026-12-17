@@ -418,6 +418,7 @@ async fn handle(
     let backend = read_retry::ReadRetryBackend {
         inner: WorkerBackend,
         ttfb_timeout: config.backend_ttfb_timeout,
+        unavailable_delay: config.backend_unavailable_delay,
     };
     let gateway = ProxyGateway::new(
         backend,
