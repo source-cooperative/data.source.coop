@@ -123,3 +123,19 @@ fn explicit_endpoint_wins_over_region() {
 fn unsupported_provider_errors() {
     assert!(details(r#"{"provider":"ftp"}"#).backend_options().is_err());
 }
+
+#[test]
+fn s3_error_probe_fixtures_point_at_the_stub_unsigned() {
+    let p: SourceProduct =
+        serde_json::from_str(include_str!("fixtures/product_s3_error_probe.json")).unwrap();
+    assert!(p.is_public());
+    assert!(p.metadata.mirrors.contains_key(&p.metadata.primary_mirror));
+    let c: DataConnection =
+        serde_json::from_str(include_str!("fixtures/data_connection_s3_error_probe.json")).unwrap();
+    assert_eq!(c.authentication, BackendAuth::Unsigned);
+    assert_eq!(
+        c.details.endpoint.as_deref(),
+        Some("http://localhost:9000"),
+        "reads must reach the stub's fake S3, not AWS"
+    );
+}
