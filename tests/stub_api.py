@@ -95,6 +95,10 @@ RESTRICTED_PRODUCT_JSON = _fixture("product_restricted")
 # A product whose connection points at a fake S3 on HANG_PORT that never
 # answers the first read of each object, the way S3 subrequests hung in #294.
 # The proxy must give up on it within BACKEND_TTFB_TIMEOUT_MS and read again.
+# Objects named slowdown-* instead answer the first read with S3's 503
+# SlowDown (#311), and slowdown-always-* answer every read with it; the proxy
+# must read a 503 once more after a short delay, and never a third time.
+# Objects named ok-* always answer, so tests can earn retry budget.
 # See test_read_retry.py.
 HANG_PRODUCT = "hang-probe"
 HANG_CONNECTION = "ci-hang-probe"
@@ -105,6 +109,14 @@ HANG_CONNECTION_JSON = _fixture("data_connection_hang_probe")
 # answered by the proxy giving up on it.
 HANG_SECONDS = 60
 HANG_OBJECT = bytes(range(256)) * 16
+SLOWDOWN_PREFIX = "slowdown-"
+SLOWDOWN_ALWAYS_PREFIX = "slowdown-always-"
+OK_PREFIX = "ok-"
+SLOWDOWN_BODY = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SlowDown</Code>'
+    b"<Message>Please reduce your request rate.</Message>"
+    b"<RequestId>STUBSLOWDOWN0001</RequestId></Error>"
+)
 # Reads per (method, object key), for the tests to count retries.
 HANG_READS = {}
 _hang_lock = threading.Lock()
@@ -313,7 +325,9 @@ class Handler(BaseHTTPRequestHandler):
 
 class HangingS3(BaseHTTPRequestHandler):
     """Path-style S3 for the hang probe: the first GET or HEAD of each object
-    never answers; later ones serve HANG_OBJECT, honouring a single Range."""
+    never answers, or answers 503 SlowDown for slowdown-* objects; later ones,
+    and every read of ok-* objects, serve HANG_OBJECT, honouring a single
+    Range."""
 
     def do_GET(self):
         self._read(send_body=True)
@@ -326,7 +340,10 @@ class HangingS3(BaseHTTPRequestHandler):
         with _hang_lock:
             n = HANG_READS.get((self.command, key), 0) + 1
             HANG_READS[(self.command, key)] = n
-        if n == 1:
+        name = key.rsplit("/", 1)[-1]
+        if name.startswith(SLOWDOWN_ALWAYS_PREFIX) or (n == 1 and name.startswith(SLOWDOWN_PREFIX)):
+            return self._slowdown(send_body)
+        if n == 1 and not name.startswith(OK_PREFIX):
             time.sleep(HANG_SECONDS)
             return
         body, status = HANG_OBJECT, 200
@@ -343,6 +360,15 @@ class HangingS3(BaseHTTPRequestHandler):
         self.end_headers()
         if send_body:
             self.wfile.write(body)
+
+    def _slowdown(self, send_body):
+        self.send_response(503)
+        self.send_header("content-type", "application/xml")
+        self.send_header("content-length", str(len(SLOWDOWN_BODY)))
+        self.send_header("x-amz-request-id", "STUBSLOWDOWN0001")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(SLOWDOWN_BODY)
 
     def handle(self):
         # The proxy hangs up on a hung read; nothing to report.
