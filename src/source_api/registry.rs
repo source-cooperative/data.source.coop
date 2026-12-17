@@ -8,6 +8,7 @@ use multistore::types::{Action, BucketConfig, ResolvedIdentity, S3Operation};
 use std::sync::{Arc, OnceLock};
 
 use crate::authz::{ceiling_permits, decide_backend_auth, is_write_action};
+use crate::error_origin::{CauseRecorder, Stage};
 
 /// Pages of 100 an account's product list may span: 10,000 products.
 const MAX_PRODUCT_PAGES: usize = 100;
@@ -24,6 +25,9 @@ pub struct SourceCoopRegistry {
     /// the clones the gateway makes, and set once — a CopyObject resolves two
     /// buckets with the same identity.
     principal: Arc<OnceLock<String>>,
+    /// Where a 5xx Source API failure in `get_bucket` is recorded, so the
+    /// response can name it (see `error_origin`).
+    causes: CauseRecorder,
 }
 
 impl SourceCoopRegistry {
@@ -33,7 +37,14 @@ impl SourceCoopRegistry {
             api_auth,
             request_id,
             principal: Arc::default(),
+            causes: CauseRecorder::default(),
         }
+    }
+
+    /// Record `get_bucket`'s 5xx failures in `causes`.
+    pub fn with_causes(mut self, causes: CauseRecorder) -> Self {
+        self.causes = causes;
+        self
     }
 
     /// The verified principal of the request, once `get_bucket` has seen it;
@@ -113,7 +124,8 @@ impl BucketRegistry for SourceCoopRegistry {
             subject,
             is_write_action(operation.action()),
         )
-        .await?;
+        .await
+        .inspect_err(|e| self.causes.record(Stage::Registry, e))?;
 
         Ok(ResolvedBucket {
             config,
