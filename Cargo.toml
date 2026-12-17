@@ -47,6 +47,10 @@ name = "trace"
 path = "tests/trace.rs"
 
 [[test]]
+name = "error_origin"
+path = "tests/error_origin.rs"
+
+[[test]]
 name = "location_batch"
 path = "tests/location_batch.rs"
 
@@ -118,3 +122,13 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # wasm32-unknown-unknown`).
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
+
+# ponytail: pinned to developmentseed/multistore#173 (ProxyResult::error and
+# CredentialBrokerUnavailable) until it is released; then drop this table and
+# bump the multistore crates.
+[patch.crates-io]
+multistore = { git = "https://github.com/developmentseed/multistore", rev = "5f073109378a37924695c8d482f8f306fc54c4de" }
+multistore-cf-workers = { git = "https://github.com/developmentseed/multistore", rev = "5f073109378a37924695c8d482f8f306fc54c4de" }
+multistore-oidc-provider = { git = "https://github.com/developmentseed/multistore", rev = "5f073109378a37924695c8d482f8f306fc54c4de" }
+multistore-sts = { git = "https://github.com/developmentseed/multistore", rev = "5f073109378a37924695c8d482f8f306fc54c4de" }
+multistore-path-mapping = { git = "https://github.com/developmentseed/multistore", rev = "5f073109378a37924695c8d482f8f306fc54c4de" }

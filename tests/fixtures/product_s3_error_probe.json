@@ -1,0 +1,14 @@
+{
+  "product_id": "s3-error-probe",
+  "disabled": false,
+  "visibility": "public",
+  "metadata": {
+    "mirrors": {
+      "ci-s3-error-probe": {
+        "connection_id": "ci-s3-error-probe",
+        "prefix": "ci-tests/s3-error-probe/"
+      }
+    },
+    "primary_mirror": "ci-s3-error-probe"
+  }
+}

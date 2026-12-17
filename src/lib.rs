@@ -13,6 +13,7 @@ mod authz;
 mod backend_auth;
 mod cache_control;
 mod config;
+mod error_origin;
 mod handlers;
 mod keys;
 mod location;
@@ -25,6 +26,7 @@ mod sts;
 mod trace;
 
 use crate::config::AppConfig;
+use crate::error_origin::{ErrorOrigin, Origin, Signals};
 use crate::source_api::{ApiAuth, SourceCoopRegistry};
 use crate::trace::TraceContext;
 use analytics::log_analytics;
@@ -117,7 +119,8 @@ async fn fetch_keys(cache: &JwksCache, issuer: &str) -> Result<JwksResponse, Pro
 /// second, so this only trips on genuine stalls — which only happen on a cold
 /// isolate, since the OIDC provider caches credentials across requests once warm.
 // ponytail: fixed 10s; promote to an env var if a deployment ever needs to tune it.
-const STS_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const STS_REQUEST_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(error_origin::STS_TIMEOUT_MS);
 
 /// [`HttpExchange`] for outbound STS calls, backed by the shared reqwest client
 /// (reqwest wraps `web_sys::fetch` on wasm). This is what lets the OIDC
@@ -168,10 +171,20 @@ async fn fetch(req: web_sys::Request, env: Env, ctx: Context) -> Result<web_sys:
     let response = match handle(req, env, ctx, &trace).await {
         Ok(response) => response,
         Err(e) => {
-            tracing::warn!(trace_id = %trace.trace_id, error = %e, "request failed");
+            let origin = ErrorOrigin::new(Origin::Proxy, "internal");
+            tracing::warn!(
+                trace_id = %trace.trace_id,
+                error = %e,
+                origin = origin.origin.as_str(),
+                class = origin.class,
+                "request failed"
+            );
             let init = web_sys::ResponseInit::new();
             init.set_status(500);
-            web_sys::Response::new_with_opt_str_and_init(Some("Internal Server Error"), &init)?
+            let response =
+                web_sys::Response::new_with_opt_str_and_init(Some("Internal Server Error"), &init)?;
+            error_origin::mark(&response, &origin);
+            response
         }
     };
     // A relayed response's headers can be immutable; the trace ID is then
@@ -335,12 +348,15 @@ async fn handle(
     if parts.path == "/.sts" && config.auth_audiences.is_empty() {
         // A 5xx answered before the gateway: write the line the gateway path
         // writes, so the trace ID is on every 5xx (ADR-016).
+        let origin = ErrorOrigin::new(Origin::Proxy, "sts_not_configured");
         tracing::warn!(
             status = 501,
             %request_id,
             trace_id = %trace.trace_id,
             method = %parts.method,
             path = %parts.path,
+            origin = origin.origin.as_str(),
+            class = origin.class,
             "server error response"
         );
         let resp = ErrorResponse {
@@ -349,12 +365,14 @@ async fn handle(
             resource: String::new(),
             request_id: request_id.clone(),
         };
-        return Ok(add_cors(add_cache_control(
+        let response = add_cors(add_cache_control(
             GatewayResponse::Response(ProxyResult::xml(501, resp.to_xml())).into_web_sys(),
             &parts,
             config,
             false,
-        )));
+        ));
+        error_origin::mark(&response, &origin);
+        return Ok(response);
     }
 
     // ── Build gateway with route handlers ──────────────────────────
@@ -462,8 +480,13 @@ async fn handle(
     let start_ms = js_sys::Date::now();
     let response = gateway
         .handle_request(&request_info, js_body, collect_js_body)
-        .await
-        .into_web_sys();
+        .await;
+    // The error behind a gateway-built response; `None` for a relayed one.
+    let (relayed, error) = match &response {
+        GatewayResponse::Forward(_) => (true, None),
+        GatewayResponse::Response(r) => (false, r.error.clone()),
+    };
+    let response = response.into_web_sys();
     let duration_ms = js_sys::Date::now() - start_ms;
     let status = response.status();
     tracing::info!(status, duration_ms, "response");
@@ -483,10 +506,33 @@ async fn handle(
     // emits: `server: AmazonS3` plus a request id means S3 answered and the
     // status is real; a `cf-ray` on the response means the subrequest's status
     // was minted inside Cloudflare's egress path; neither means the runtime
-    // synthesised it with no upstream reply at all.
-    if status >= 500 {
+    // synthesised it with no upstream reply at all. `error_origin::classify`
+    // turns those signals, plus the cause the gateway answered for, into an
+    // origin and class for this line, the analytics row and the response.
+    let mut origin = None;
+    let response = if status >= 500 {
+        let body = error_origin::read_error_body(&response).await;
         let h = response.headers();
         let hv = |name: &str| h.get(name).ok().flatten().unwrap_or_default();
+        let (amz_request_id, ms_request_id) = (hv("x-amz-request-id"), hv("x-ms-request-id"));
+        let gcs_upload_id = hv("x-guploader-uploadid");
+        let content_type = hv("content-type");
+        let classified = error_origin::classify(
+            &Signals {
+                status,
+                relayed,
+                amz_request_id: &amz_request_id,
+                ms_request_id: &ms_request_id,
+                gcs_upload_id: &gcs_upload_id,
+                content_type: &content_type,
+                code: body
+                    .as_deref()
+                    .and_then(|b| error_origin::xml_tag(b, "Code")),
+                duration_ms,
+                source_api_failed: registry.source_api_failed(),
+            },
+            error.as_ref(),
+        );
         tracing::warn!(
             status,
             duration_ms,
@@ -495,15 +541,27 @@ async fn handle(
             method = %parts.method,
             path = %parts.path,
             content_length = header_str(&parts.headers, "content-length"),
+            origin = classified.origin.as_str(),
+            class = classified.class,
             resp_server = %hv("server"),
             resp_cf_ray = %hv("cf-ray"),
-            resp_amz_request_id = %hv("x-amz-request-id"),
+            resp_amz_request_id = %amz_request_id,
             resp_amz_id_2 = %hv("x-amz-id-2"),
-            resp_content_type = %hv("content-type"),
+            resp_content_type = %content_type,
             resp_content_length = %hv("content-length"),
             "server error response"
         );
-    }
+        origin = Some(classified);
+        error_origin::annotate(
+            response,
+            body.as_deref(),
+            &classified,
+            &parts.path,
+            &request_id,
+        )
+    } else {
+        response
+    };
 
     // ── Extract path segments (used by analytics + location broadcast) ──
     let (account, product, key) = extract_path_segments(&parts.path);
@@ -523,6 +581,7 @@ async fn handle(
             duration_ms,
             &config.ip_hash_salt,
             registry.principal(),
+            origin.as_ref(),
         );
     }
 
@@ -645,22 +704,26 @@ fn finish_sts(
     request_id: &str,
     trace: &TraceContext,
 ) -> web_sys::Response {
-    if status >= 500 {
-        tracing::warn!(
-            status,
-            %request_id,
-            trace_id = %trace.trace_id,
-            method = %parts.method,
-            path = %parts.path,
-            "server error response"
-        );
-    }
     let response = add_cors(add_cache_control(
         GatewayResponse::Response(ProxyResult::xml(status, xml)).into_web_sys(),
         parts,
         config,
         false,
     ));
+    if status >= 500 {
+        let origin = ErrorOrigin::new(Origin::Proxy, "credential_exchange");
+        tracing::warn!(
+            status,
+            %request_id,
+            trace_id = %trace.trace_id,
+            method = %parts.method,
+            path = %parts.path,
+            origin = origin.origin.as_str(),
+            class = origin.class,
+            "server error response"
+        );
+        error_origin::mark(&response, &origin);
+    }
     if !request_id.is_empty() {
         let _ = response.headers().set("x-request-id", request_id);
         let _ = response.headers().set("x-amzn-requestid", request_id);
