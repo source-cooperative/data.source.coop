@@ -384,8 +384,8 @@ async fn handle(
         config.api_base_url.clone(),
         api_auth.clone(),
         request_id.clone(),
-    )
-    .with_causes(causes.clone());
+        causes.clone(),
+    );
 
     // ── Build router ─────────────────────────────────────────────
     let mut router = Router::new().with_oidc_discovery(
@@ -712,8 +712,14 @@ fn finish_sts(
     request_id: &str,
     trace: &TraceContext,
 ) -> web_sys::Response {
-    let origin = ErrorOrigin::new(Origin::Proxy, "credential_exchange");
+    let response = add_cors(add_cache_control(
+        GatewayResponse::Response(ProxyResult::xml(status, xml)).into_web_sys(),
+        parts,
+        config,
+        false,
+    ));
     if status >= 500 {
+        let origin = ErrorOrigin::new(Origin::Proxy, "credential_exchange");
         tracing::warn!(
             status,
             %request_id,
@@ -724,14 +730,6 @@ fn finish_sts(
             class = origin.class,
             "server error response"
         );
-    }
-    let response = add_cors(add_cache_control(
-        GatewayResponse::Response(ProxyResult::xml(status, xml)).into_web_sys(),
-        parts,
-        config,
-        false,
-    ));
-    if status >= 500 {
         error_origin::mark(&response, &origin);
     }
     if !request_id.is_empty() {

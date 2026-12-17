@@ -31,20 +31,19 @@ pub struct SourceCoopRegistry {
 }
 
 impl SourceCoopRegistry {
-    pub fn new(api_base_url: String, api_auth: crate::ApiAuth, request_id: String) -> Self {
+    pub fn new(
+        api_base_url: String,
+        api_auth: crate::ApiAuth,
+        request_id: String,
+        causes: CauseRecorder,
+    ) -> Self {
         Self {
             api_base_url,
             api_auth,
             request_id,
             principal: Arc::default(),
-            causes: CauseRecorder::default(),
+            causes,
         }
-    }
-
-    /// Record `get_bucket`'s 5xx failures in `causes`.
-    pub fn with_causes(mut self, causes: CauseRecorder) -> Self {
-        self.causes = causes;
-        self
     }
 
     /// The verified principal of the request, once `get_bucket` has seen it;

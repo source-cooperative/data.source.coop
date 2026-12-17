@@ -110,8 +110,8 @@ never changed, so SDK retry logic keeps working.
 
 | Header                  | Value                                                                    |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `x-source-error-origin` | `upstream` (S3, Azure, R2, AWS STS), `proxy`, or `cloudflare`            |
-| `x-source-error-class`  | A short class, e.g. `s3_slowdown`, `sts_timeout`, `source_api_error`, `cf_520` |
+| `x-source-error-origin` | `upstream` (S3, Azure, GCS, R2, AWS STS), `proxy`, or `cloudflare`       |
+| `x-source-error-class`  | A short class, e.g. `s3_slowdown`, `sts_timeout`, `source_api_error`, `cf_52x` |
 | `Retry-After`           | `1`, on an upstream `503` only                                           |
 | `x-amz-request-id`      | The upstream S3 request id, when S3 answered                             |
 
@@ -123,25 +123,9 @@ every other field the store sent, so a backing bucket name never reaches the
 reader.
 
 The same origin and class are on the `server error response` WARN line
-(`origin`, `class`) and in Analytics Engine (`blob11`, `blob12`).
-
-| Class | Origin | Meaning |
-| --- | --- | --- |
-| `s3_slowdown` | upstream | S3 answered `503 SlowDown` (read from the error body) |
-| `s3_503_unknown` | upstream | S3 answered `503` with no body to read the code from (HEAD) |
-| `s3_unavailable`, `s3_error` | upstream | S3 answered another `503`, or another 5xx |
-| `azure_throttled`, `azure_error` | upstream | Azure Blob answered `ServerBusy`, or another 5xx |
-| `azure_list_cutoff` | upstream | An Azure listing lost its connection mid-stream |
-| `r2_auth` | upstream | R2 rejected the connection's `Authorization` |
-| `upstream_unavailable`, `upstream_error`, `backend_error` | upstream | Another store 5xx, or a backend error with no known shape |
-| `upstream_no_response` | upstream | A backend read failed before any response |
-| `sts_timeout`, `sts_unreachable`, `sts_refused` | upstream | The backend credential exchange timed out, failed, or was refused |
-| `source_api_error` | proxy | The Source API lookup for the product failed |
-| `oidc_signing` | proxy | The proxy could not sign its own federation assertion |
-| `invalid_key_path` | proxy | A listed key cannot be parsed (for example, it has `//`) |
-| `credential_exchange`, `sts_not_configured` | proxy | A `/.sts` exchange failed, or `/.sts` is not configured |
-| `internal`, `not_implemented` | proxy | Any other proxy failure |
-| `cf_520` … `cf_527`, `cf_other` | cloudflare | Cloudflare minted the status on the subrequest; no upstream answered |
+(`origin`, `class`) and in Analytics Engine (`blob11`, `blob12`). Every class
+and its meaning is a match arm in `classify` and `classify_cause`, in
+`src/error_origin.rs`.
 
 ## Configuration
 

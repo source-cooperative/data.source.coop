@@ -111,12 +111,12 @@ fn cloudflare_52x_with_no_upstream_id_is_cloudflare() {
         content_type: "text/plain",
         ..relayed(520)
     };
-    assert_eq!(classify(&s, None), is(Origin::Cloudflare, "cf_520"));
+    assert_eq!(classify(&s, None), is(Origin::Cloudflare, "cf_52x"));
     let s = Signals {
         content_type: "text/html",
         ..relayed(522)
     };
-    assert_eq!(classify(&s, None), is(Origin::Cloudflare, "cf_522"));
+    assert_eq!(classify(&s, None), is(Origin::Cloudflare, "cf_52x"));
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn retry_after_only_on_upstream_503() {
     assert!(is(Origin::Upstream, "s3_slowdown").retry_after(503));
     assert!(!is(Origin::Upstream, "s3_error").retry_after(500));
     assert!(!is(Origin::Proxy, "internal").retry_after(503));
-    assert!(!is(Origin::Cloudflare, "cf_520").retry_after(520));
+    assert!(!is(Origin::Cloudflare, "cf_52x").retry_after(520));
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn transient_upstream_classes_get_a_message_naming_upstream() {
     for class in [
         "internal",
         "source_api_error",
-        "cf_520",
+        "cf_52x",
         "sts_refused",
         "r2_auth",
         "s3_error",

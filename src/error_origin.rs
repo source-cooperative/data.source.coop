@@ -42,8 +42,6 @@ pub const STS_TIMEOUT_MS: u64 = 10_000;
 pub const ORIGIN_HEADER: &str = "x-source-error-origin";
 /// Response header naming the class of a 5xx (see [`ErrorOrigin::class`]).
 pub const CLASS_HEADER: &str = "x-source-error-class";
-/// `Retry-After` seconds sent with an upstream `503`.
-pub const RETRY_AFTER_SECS: &str = "1";
 
 /// Which component produced a 5xx.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,8 +196,10 @@ pub fn classify(s: &Signals, cause: Option<&Cause>) -> ErrorOrigin {
     }
     if s.relayed {
         if s.gcs_upload_id.is_empty() {
-            if let Some(class) = cloudflare_class(s.status) {
-                return ErrorOrigin::new(Cloudflare, class);
+            // Cloudflare's own `52x` statuses, which no store sends. The status
+            // itself is in the log line and the analytics row.
+            if (520..=527).contains(&s.status) {
+                return ErrorOrigin::new(Cloudflare, "cf_52x");
             }
             // Cloudflare's own error pages are plain text or HTML; a store's
             // are XML, or have no body (a HEAD) and so no content type.
@@ -272,21 +272,6 @@ fn classify_backend_error(detail: &str) -> ErrorOrigin {
         return ErrorOrigin::new(Upstream, "s3_unavailable");
     }
     ErrorOrigin::new(Upstream, "backend_error")
-}
-
-/// Cloudflare's own `52x` statuses, which no store sends.
-fn cloudflare_class(status: u16) -> Option<&'static str> {
-    Some(match status {
-        520 => "cf_520",
-        521 => "cf_521",
-        522 => "cf_522",
-        523 => "cf_523",
-        524 => "cf_524",
-        525 => "cf_525",
-        526 => "cf_526",
-        527 => "cf_527",
-        _ => return None,
-    })
 }
 
 /// The S3 `<Message>` to send for a 5xx of `class`, or `None` to keep the
@@ -407,7 +392,7 @@ mod wasm {
         let _ = h.set(ORIGIN_HEADER, origin.origin.as_str());
         let _ = h.set(CLASS_HEADER, origin.class);
         if origin.retry_after(response.status()) {
-            let _ = h.set("retry-after", RETRY_AFTER_SECS);
+            let _ = h.set("retry-after", "1");
         }
     }
 
