@@ -331,7 +331,12 @@ mod wasm {
 
     /// The text of `response`'s error body, read only when it is small XML.
     /// Reading consumes the body, so [`annotate`] rebuilds the response from
-    /// this text.
+    /// this text: once the read has started, a failed read (the upstream
+    /// dropped mid-body) gives an empty text rather than `None`, so the used
+    /// body is never relayed.
+    // ponytail: a body with no `content-length` (chunked, as S3 often sends
+    // errors) is read unbounded; refusing it would lose the `<Code>`. Stream
+    // with a byte cap if a store ever sends a large chunked 5xx.
     pub(crate) async fn read_error_body(response: &web_sys::Response) -> Option<String> {
         let h = response.headers();
         let content_type = h.get("content-type").ok().flatten().unwrap_or_default();
@@ -346,11 +351,8 @@ mod wasm {
         {
             return None;
         }
-        let text = worker::wasm_bindgen_futures::JsFuture::from(response.text().ok()?)
-            .await
-            .ok()?
-            .as_string()?;
-        Some(text)
+        let text = worker::wasm_bindgen_futures::JsFuture::from(response.text().ok()?).await;
+        Some(text.ok().and_then(|t| t.as_string()).unwrap_or_default())
     }
 
     /// Mark a 5xx `response` with its origin and class, and for an upstream
