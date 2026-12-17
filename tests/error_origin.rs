@@ -191,6 +191,12 @@ fn sts_refusal_is_upstream_and_signing_failure_is_proxy() {
         classify(&gateway(502, 80.0), Some(&refused)),
         is(Origin::Upstream, "sts_refused")
     );
+    // An Azure AD or GCP rejection arrives the same way as an AWS one.
+    let azure = ProxyError::BackendAuthError("invalid_client".into());
+    assert_eq!(
+        classify(&gateway(502, 80.0), Some(&azure)),
+        is(Origin::Upstream, "sts_refused")
+    );
     let signing = ProxyError::BackendAuthError("ProviderKeyError".into());
     assert_eq!(
         classify(&gateway(502, 1.0), Some(&signing)),
