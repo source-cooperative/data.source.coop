@@ -365,13 +365,18 @@ fn transient_upstream_classes_get_a_message_naming_upstream() {
         user_message("s3_slowdown"),
         Some("Upstream storage is throttling requests for this dataset; retry with backoff.")
     );
-    // Proxy and Cloudflare failures, and refusals, keep the message they have.
+    // Proxy and Cloudflare failures, refusals, and upstream errors retrying
+    // won't fix keep the message they have.
     for class in [
         "internal",
         "source_api_error",
         "cf_520",
         "sts_refused",
         "r2_auth",
+        "s3_error",
+        "azure_error",
+        "upstream_error",
+        "backend_error",
     ] {
         assert_eq!(user_message(class), None, "{class}");
     }

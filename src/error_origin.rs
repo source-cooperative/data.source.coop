@@ -285,7 +285,9 @@ fn cloudflare_class(status: u16) -> Option<&'static str> {
 
 /// The S3 `<Message>` to send for a 5xx of `class`, or `None` to keep the
 /// one the response has. Only transient upstream failures get one: each says
-/// the store, not the proxy, failed, and whether retrying helps.
+/// the store, not the proxy, failed, and whether retrying helps. Any other
+/// upstream 5xx (`s3_error`, such as S3's `501 NotImplemented`) keeps the
+/// store's message, which says why and that retrying won't help.
 pub fn user_message(class: &str) -> Option<&'static str> {
     Some(match class {
         "s3_slowdown" | "azure_throttled" => {
@@ -293,9 +295,6 @@ pub fn user_message(class: &str) -> Option<&'static str> {
         }
         "s3_unavailable" | "s3_503_unknown" | "upstream_unavailable" => {
             "Upstream storage is temporarily unavailable for this dataset; retry with backoff."
-        }
-        "s3_error" | "azure_error" | "upstream_error" | "backend_error" => {
-            "Upstream storage returned an error for this request; retry with backoff."
         }
         "upstream_no_response" => {
             "Upstream storage did not respond in time for this request; retry with backoff."
