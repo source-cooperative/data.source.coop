@@ -14,11 +14,10 @@
 //!   `x-guploader-uploadid`, and its body carries
 //!   the store's error `Code`. The `server` header is no help: it reads
 //!   `cloudflare` even when S3 answered.
-//! - [`Cause`]: the `ProxyError` the gateway turned into its own error
-//!   response, and the stage that raised it. The gateway logs that error and
-//!   then keeps only a generic message, so [`CauseRecorder`] catches it on the
-//!   way out: [`StageRecorder`] middleware around the backend-auth middleware
-//!   and around dispatch, and the registry for Source API lookups.
+//! - The `ProxyError` the gateway turned into its own error response, which
+//!   multistore keeps on the `ProxyResult` (`error`) while the body carries
+//!   only a generic message. A Source API failure is an `Internal` like any
+//!   proxy bug, so the registry flags it in [`Signals::source_api_failed`].
 //!
 //! The origin and class go into the `server error response` log line, the
 //! Analytics Engine row, and the response's `x-source-error-origin` /
@@ -27,11 +26,7 @@
 //! status and S3 `<Code>` stay as the store sent them, so SDK retry logic is
 //! unchanged.
 
-use std::sync::{Arc, OnceLock};
-
 use multistore::error::ProxyError;
-use multistore::middleware::{DispatchContext, Middleware, Next};
-use multistore::route_handler::HandlerAction;
 
 /// The backend credential exchange (`AssumeRoleWithWebIdentity`) timeout, in
 /// milliseconds. `lib.rs` bounds the exchange with it, and [`classify`] reads
@@ -88,74 +83,6 @@ impl ErrorOrigin {
     }
 }
 
-/// Where in the request a recorded [`Cause`] was raised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    /// Resolving the product against the Source API.
-    Registry,
-    /// The backend credential exchange (AWS STS) in the backend-auth middleware.
-    BackendAuth,
-    /// Dispatching the operation to the backend, for example a listing.
-    Dispatch,
-}
-
-/// A `ProxyError` the gateway answered with its own error response.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cause {
-    pub stage: Stage,
-    /// The error's S3 code, e.g. `ServiceUnavailable`.
-    pub code: &'static str,
-    /// The error's full text. Logged and classified, never sent to the reader.
-    pub detail: String,
-}
-
-/// Holds the first 5xx [`Cause`] of one request. Clones share it.
-///
-/// The innermost stage records first, so an error that passes through several
-/// recorders keeps the stage that raised it.
-#[derive(Clone, Default)]
-pub struct CauseRecorder(Arc<OnceLock<Cause>>);
-
-impl CauseRecorder {
-    /// Record `err` as raised at `stage`, unless it is not a 5xx or a cause is
-    /// already recorded.
-    pub fn record(&self, stage: Stage, err: &ProxyError) {
-        if err.status_code() >= 500 {
-            let _ = self.0.set(Cause {
-                stage,
-                code: err.s3_error_code(),
-                detail: err.to_string(),
-            });
-        }
-    }
-
-    pub fn get(&self) -> Option<&Cause> {
-        self.0.get()
-    }
-}
-
-/// Middleware that records an error returned by the rest of the chain as
-/// raised at `stage`. Register one before the backend-auth middleware
-/// (`Stage::BackendAuth`) and one after it (`Stage::Dispatch`).
-pub struct StageRecorder {
-    pub stage: Stage,
-    pub causes: CauseRecorder,
-}
-
-impl Middleware for StageRecorder {
-    async fn handle<'a>(
-        &'a self,
-        ctx: DispatchContext<'a>,
-        next: Next<'a>,
-    ) -> Result<HandlerAction, ProxyError> {
-        let result = next.run(ctx).await;
-        if let Err(e) = &result {
-            self.causes.record(self.stage, e);
-        }
-        result
-    }
-}
-
 /// What a 5xx response shows about where it came from.
 #[derive(Clone, Debug, Default)]
 pub struct Signals<'a> {
@@ -170,14 +97,22 @@ pub struct Signals<'a> {
     pub content_type: &'a str,
     /// The `<Code>` of an XML error body, if there is one.
     pub code: Option<&'a str>,
+    /// The registry's Source API lookup for the product failed with a 5xx.
+    pub source_api_failed: bool,
     pub duration_ms: f64,
 }
 
 /// Name the origin and class of a 5xx. See the module docs.
-pub fn classify(s: &Signals, cause: Option<&Cause>) -> ErrorOrigin {
+///
+/// `error` is the `ProxyError` behind a gateway-built response (multistore's
+/// `ProxyResult::error`), `None` for a relayed one.
+pub fn classify(s: &Signals, error: Option<&ProxyError>) -> ErrorOrigin {
     use Origin::*;
-    if let Some(cause) = cause {
-        return classify_cause(cause, s.duration_ms);
+    if s.source_api_failed {
+        return ErrorOrigin::new(Proxy, "source_api_error");
+    }
+    if let Some(error) = error {
+        return classify_error(error, s.duration_ms);
     }
     if !s.amz_request_id.is_empty() {
         return match (s.code, s.status) {
@@ -212,9 +147,8 @@ pub fn classify(s: &Signals, cause: Option<&Cause>) -> ErrorOrigin {
             _ => ErrorOrigin::new(Upstream, "upstream_error"),
         };
     }
-    // The gateway's own error, with no cause recorded on the way: the only
-    // `503` left is a backend read that failed before any response (a dropped
-    // connection, or no first byte in time).
+    // A gateway-built 5xx with no error attached, which multistore's own
+    // error responses always carry: read the status alone.
     match s.status {
         503 => ErrorOrigin::new(Upstream, "upstream_no_response"),
         501 => ErrorOrigin::new(Proxy, "not_implemented"),
@@ -222,23 +156,25 @@ pub fn classify(s: &Signals, cause: Option<&Cause>) -> ErrorOrigin {
     }
 }
 
-fn classify_cause(cause: &Cause, duration_ms: f64) -> ErrorOrigin {
+fn classify_error(error: &ProxyError, duration_ms: f64) -> ErrorOrigin {
     use Origin::*;
-    let has = |s: &str| cause.detail.contains(s);
-    match (cause.stage, cause.code) {
-        (Stage::Registry, _) => ErrorOrigin::new(Proxy, "source_api_error"),
-        (_, "BackendAuthenticationFailed") if has("ProviderKeyError") || has("SigningError") => {
+    match error {
+        ProxyError::BackendAuthError(code)
+            if code == "ProviderKeyError" || code == "SigningError" =>
+        {
             ErrorOrigin::new(Proxy, "oidc_signing")
         }
-        (_, "BackendAuthenticationFailed") => ErrorOrigin::new(Upstream, "sts_refused"),
-        (Stage::BackendAuth, "ServiceUnavailable") => {
+        ProxyError::BackendAuthError(_) => ErrorOrigin::new(Upstream, "sts_refused"),
+        ProxyError::CredentialBrokerUnavailable(detail) => {
+            let has = |s: &str| detail.contains(s);
             if has("timed out") || has("timeout") || duration_ms >= STS_TIMEOUT_MS as f64 {
                 ErrorOrigin::new(Upstream, "sts_timeout")
             } else {
                 ErrorOrigin::new(Upstream, "sts_unreachable")
             }
         }
-        (Stage::Dispatch, "ServiceUnavailable") => classify_backend_error(&cause.detail),
+        ProxyError::BackendError(detail) => classify_backend_error(detail),
+        ProxyError::NotImplemented(_) => ErrorOrigin::new(Proxy, "not_implemented"),
         _ => ErrorOrigin::new(Proxy, "internal"),
     }
 }
@@ -248,6 +184,11 @@ fn classify_cause(cause: &Cause, duration_ms: f64) -> ErrorOrigin {
 fn classify_backend_error(detail: &str) -> ErrorOrigin {
     use Origin::*;
     let has = |s: &str| detail.contains(s);
+    if has("fetch failed") {
+        // multistore-cf-workers' text for a forwarded read whose fetch failed
+        // before any response: a dropped connection, or no first byte in time.
+        return ErrorOrigin::new(Upstream, "upstream_no_response");
+    }
     if has("empty path segment") || has("invalid path") {
         // A key `object_store` cannot represent: the proxy's limit, not the
         // store's.

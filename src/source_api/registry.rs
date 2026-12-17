@@ -8,7 +8,6 @@ use multistore::types::{Action, BucketConfig, ResolvedIdentity, S3Operation};
 use std::sync::{Arc, OnceLock};
 
 use crate::authz::{ceiling_permits, decide_backend_auth, is_write_action};
-use crate::error_origin::{CauseRecorder, Stage};
 
 /// Pages of 100 an account's product list may span: 10,000 products.
 const MAX_PRODUCT_PAGES: usize = 100;
@@ -25,25 +24,26 @@ pub struct SourceCoopRegistry {
     /// the clones the gateway makes, and set once — a CopyObject resolves two
     /// buckets with the same identity.
     principal: Arc<OnceLock<String>>,
-    /// Where a 5xx Source API failure in `get_bucket` is recorded, so the
-    /// response can name it (see `error_origin`).
-    causes: CauseRecorder,
+    /// Set when `get_bucket`'s Source API lookup fails with a 5xx, so the
+    /// response can name the Source API rather than the proxy (see
+    /// `error_origin`). Shared like `principal`.
+    source_api_failed: Arc<OnceLock<()>>,
 }
 
 impl SourceCoopRegistry {
-    pub fn new(
-        api_base_url: String,
-        api_auth: crate::ApiAuth,
-        request_id: String,
-        causes: CauseRecorder,
-    ) -> Self {
+    pub fn new(api_base_url: String, api_auth: crate::ApiAuth, request_id: String) -> Self {
         Self {
             api_base_url,
             api_auth,
             request_id,
             principal: Arc::default(),
-            causes,
+            source_api_failed: Arc::default(),
         }
+    }
+
+    /// Whether `get_bucket`'s Source API lookup failed with a 5xx.
+    pub fn source_api_failed(&self) -> bool {
+        self.source_api_failed.get().is_some()
     }
 
     /// The verified principal of the request, once `get_bucket` has seen it;
@@ -124,7 +124,11 @@ impl BucketRegistry for SourceCoopRegistry {
             is_write_action(operation.action()),
         )
         .await
-        .inspect_err(|e| self.causes.record(Stage::Registry, e))?;
+        .inspect_err(|e| {
+            if e.status_code() >= 500 {
+                let _ = self.source_api_failed.set(());
+            }
+        })?;
 
         Ok(ResolvedBucket {
             config,

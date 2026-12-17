@@ -5,10 +5,7 @@
 #[allow(dead_code)]
 mod error_origin;
 
-use error_origin::{
-    classify, user_message, xml_tag, Cause, CauseRecorder, ErrorOrigin, Origin, Signals, Stage,
-    STS_TIMEOUT_MS,
-};
+use error_origin::{classify, user_message, xml_tag, ErrorOrigin, Origin, Signals, STS_TIMEOUT_MS};
 use multistore::error::ProxyError;
 
 const SLOWDOWN: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>SlowDown</Code>\
@@ -33,12 +30,6 @@ fn gateway(status: u16, duration_ms: f64) -> Signals<'static> {
         duration_ms,
         ..Signals::default()
     }
-}
-
-fn cause(stage: Stage, err: ProxyError) -> Cause {
-    let causes = CauseRecorder::default();
-    causes.record(stage, &err);
-    causes.get().cloned().expect("a 5xx is recorded")
 }
 
 fn is(origin: Origin, class: &'static str) -> ErrorOrigin {
@@ -182,10 +173,7 @@ fn relayed_xml_5xx_without_upstream_id_is_upstream() {
 
 #[test]
 fn sts_transport_error_at_the_timeout_is_sts_timeout() {
-    let c = cause(
-        Stage::BackendAuth,
-        ProxyError::BackendError("error sending request".into()),
-    );
+    let c = ProxyError::CredentialBrokerUnavailable("error sending request".into());
     let s = gateway(503, STS_TIMEOUT_MS as f64 + 10.0);
     assert_eq!(classify(&s, Some(&c)), is(Origin::Upstream, "sts_timeout"));
     // The same error, early, is a transport failure rather than a timeout.
@@ -198,18 +186,12 @@ fn sts_transport_error_at_the_timeout_is_sts_timeout() {
 
 #[test]
 fn sts_refusal_is_upstream_and_signing_failure_is_proxy() {
-    let refused = cause(
-        Stage::BackendAuth,
-        ProxyError::BackendAuthError("InvalidIdentityToken".into()),
-    );
+    let refused = ProxyError::BackendAuthError("InvalidIdentityToken".into());
     assert_eq!(
         classify(&gateway(502, 80.0), Some(&refused)),
         is(Origin::Upstream, "sts_refused")
     );
-    let signing = cause(
-        Stage::BackendAuth,
-        ProxyError::BackendAuthError("ProviderKeyError".into()),
-    );
+    let signing = ProxyError::BackendAuthError("ProviderKeyError".into());
     assert_eq!(
         classify(&gateway(502, 1.0), Some(&signing)),
         is(Origin::Proxy, "oidc_signing")
@@ -218,12 +200,14 @@ fn sts_refusal_is_upstream_and_signing_failure_is_proxy() {
 
 #[test]
 fn source_api_failure_is_proxy() {
-    let c = cause(
-        Stage::Registry,
-        ProxyError::Internal("API returned status 500".into()),
-    );
+    // The registry flags its own failure: the error alone is an `Internal`.
+    let c = ProxyError::Internal("API returned status 500".into());
+    let s = Signals {
+        source_api_failed: true,
+        ..gateway(500, 40.0)
+    };
     assert_eq!(
-        classify(&gateway(500, 40.0), Some(&c)),
+        classify(&s, Some(&c)),
         is(Origin::Proxy, "source_api_error")
     );
 }
@@ -231,12 +215,9 @@ fn source_api_failure_is_proxy() {
 #[test]
 fn azure_listing_cut_off_is_upstream() {
     // radiantearth/landcovernet, #329.
-    let c = cause(
-        Stage::Dispatch,
-        ProxyError::BackendError(
-            "Generic MicrosoftAzure error: Error performing list request: Network connection lost."
-                .into(),
-        ),
+    let c = ProxyError::BackendError(
+        "Generic MicrosoftAzure error: Error performing list request: Network connection lost."
+            .into(),
     );
     assert_eq!(
         classify(&gateway(503, 40_000.0), Some(&c)),
@@ -247,14 +228,11 @@ fn azure_listing_cut_off_is_upstream() {
 #[test]
 fn r2_rejecting_auth_is_upstream_r2_auth() {
     // dynamical/, #331.
-    let c = cause(
-        Stage::Dispatch,
-        ProxyError::BackendError(
+    let c = ProxyError::BackendError(
             "Generic S3 error: Error performing list request: Server returned non-2xx status \
              code: 400 Bad Request: <Error><Code>InvalidArgument</Code><Message>Authorization</Message></Error>"
                 .into(),
-        ),
-    );
+        );
     assert_eq!(
         classify(&gateway(503, 50.0), Some(&c)),
         is(Origin::Upstream, "r2_auth")
@@ -264,12 +242,8 @@ fn r2_rejecting_auth_is_upstream_r2_auth() {
 #[test]
 fn a_key_with_an_empty_segment_is_proxy() {
     // #330.
-    let c = cause(
-        Stage::Dispatch,
-        ProxyError::BackendError(
-            "Encountered object with invalid path: Path \"a//b\" contained empty path segment"
-                .into(),
-        ),
+    let c = ProxyError::BackendError(
+        "Encountered object with invalid path: Path \"a//b\" contained empty path segment".into(),
     );
     assert_eq!(
         classify(&gateway(503, 300.0), Some(&c)),
@@ -279,23 +253,18 @@ fn a_key_with_an_empty_segment_is_proxy() {
 
 #[test]
 fn s3_listing_errors_by_status() {
-    let slowdown = cause(
-        Stage::Dispatch,
-        ProxyError::BackendError("Generic S3 error: 503 Service Unavailable: SlowDown".into()),
-    );
+    let slowdown =
+        ProxyError::BackendError("Generic S3 error: 503 Service Unavailable: SlowDown".into());
     assert_eq!(
         classify(&gateway(503, 30.0), Some(&slowdown)),
         is(Origin::Upstream, "s3_slowdown")
     );
-    let other = cause(
-        Stage::Dispatch,
-        ProxyError::BackendError("Generic S3 error: 503 Service Unavailable".into()),
-    );
+    let other = ProxyError::BackendError("Generic S3 error: 503 Service Unavailable".into());
     assert_eq!(
         classify(&gateway(503, 30.0), Some(&other)),
         is(Origin::Upstream, "s3_unavailable")
     );
-    let unknown = cause(Stage::Dispatch, ProxyError::BackendError("boom".into()));
+    let unknown = ProxyError::BackendError("boom".into());
     assert_eq!(
         classify(&gateway(503, 30.0), Some(&unknown)),
         is(Origin::Upstream, "backend_error")
@@ -304,7 +273,7 @@ fn s3_listing_errors_by_status() {
 
 #[test]
 fn internal_error_at_dispatch_is_proxy() {
-    let c = cause(Stage::Dispatch, ProxyError::Internal("bug".into()));
+    let c = ProxyError::Internal("bug".into());
     assert_eq!(
         classify(&gateway(500, 1.0), Some(&c)),
         is(Origin::Proxy, "internal")
@@ -312,6 +281,16 @@ fn internal_error_at_dispatch_is_proxy() {
 }
 
 // ── Gateway-built responses with no recorded cause ──────────────────
+
+#[test]
+fn a_forwarded_read_that_never_answered_is_upstream() {
+    // multistore-cf-workers' error when the forwarded fetch fails outright.
+    let c = ProxyError::BackendError("fetch failed: Network connection lost.".into());
+    assert_eq!(
+        classify(&gateway(503, 20_000.0), Some(&c)),
+        is(Origin::Upstream, "upstream_no_response")
+    );
+}
 
 #[test]
 fn gateway_503_with_no_cause_is_a_backend_read_that_never_answered() {
@@ -334,34 +313,14 @@ fn gateway_500_with_no_cause_is_proxy_internal() {
 }
 
 #[test]
-fn a_recorded_cause_wins_over_response_signals() {
-    let c = cause(
-        Stage::Registry,
-        ProxyError::Internal("api fetch failed".into()),
-    );
+fn a_source_api_failure_wins_over_response_signals() {
+    let c = ProxyError::Internal("api fetch failed".into());
     let s = Signals {
         amz_request_id: "X",
+        source_api_failed: true,
         ..relayed(503)
     };
     assert_eq!(classify(&s, Some(&c)).class, "source_api_error");
-}
-
-// ── CauseRecorder ───────────────────────────────────────────────────
-
-#[test]
-fn recorder_keeps_the_first_5xx_and_ignores_4xx() {
-    let causes = CauseRecorder::default();
-    causes.record(Stage::Dispatch, &ProxyError::AccessDenied);
-    assert!(causes.get().is_none());
-    causes.record(Stage::Dispatch, &ProxyError::BackendError("inner".into()));
-    // The outer stage sees the same error on its way out; the inner one stays.
-    causes.clone().record(
-        Stage::BackendAuth,
-        &ProxyError::BackendError("inner".into()),
-    );
-    let c = causes.get().unwrap();
-    assert_eq!(c.stage, Stage::Dispatch);
-    assert_eq!(c.code, "ServiceUnavailable");
 }
 
 // ── Response details ────────────────────────────────────────────────

@@ -26,7 +26,7 @@ mod sts;
 mod trace;
 
 use crate::config::AppConfig;
-use crate::error_origin::{CauseRecorder, ErrorOrigin, Origin, Signals, Stage, StageRecorder};
+use crate::error_origin::{ErrorOrigin, Origin, Signals};
 use crate::source_api::{ApiAuth, SourceCoopRegistry};
 use crate::trace::TraceContext;
 use analytics::log_analytics;
@@ -376,15 +376,10 @@ async fn handle(
     }
 
     // ── Build gateway with route handlers ──────────────────────────
-    // Where the registry and the stage recorders below note the error behind
-    // a gateway-built 5xx, which the gateway itself keeps only as a generic
-    // message. See `error_origin`.
-    let causes = CauseRecorder::default();
     let registry = SourceCoopRegistry::new(
         config.api_base_url.clone(),
         api_auth.clone(),
         request_id.clone(),
-        causes.clone(),
     );
 
     // ── Build router ─────────────────────────────────────────────
@@ -443,15 +438,7 @@ async fn handle(
         NoopCredentialRegistry,
         None,
     )
-    .with_middleware(StageRecorder {
-        stage: Stage::BackendAuth,
-        causes: causes.clone(),
-    })
     .with_middleware(backend_auth)
-    .with_middleware(StageRecorder {
-        stage: Stage::Dispatch,
-        causes: causes.clone(),
-    })
     .with_router(router)
     .with_debug_errors(max_level >= tracing::Level::DEBUG)
     .with_credential_resolver(config.session_token_key.clone());
@@ -494,7 +481,11 @@ async fn handle(
     let response = gateway
         .handle_request(&request_info, js_body, collect_js_body)
         .await;
-    let relayed = matches!(response, GatewayResponse::Forward(_));
+    // The error behind a gateway-built response; `None` for a relayed one.
+    let (relayed, error) = match &response {
+        GatewayResponse::Forward(_) => (true, None),
+        GatewayResponse::Response(r) => (false, r.error.clone()),
+    };
     let response = response.into_web_sys();
     let duration_ms = js_sys::Date::now() - start_ms;
     let status = response.status();
@@ -538,8 +529,9 @@ async fn handle(
                     .as_deref()
                     .and_then(|b| error_origin::xml_tag(b, "Code")),
                 duration_ms,
+                source_api_failed: registry.source_api_failed(),
             },
-            causes.get(),
+            error.as_ref(),
         );
         tracing::warn!(
             status,

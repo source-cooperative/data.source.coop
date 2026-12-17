@@ -122,3 +122,13 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # wasm32-unknown-unknown`).
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
+
+# ponytail: pinned to developmentseed/multistore#173 (ProxyResult::error and
+# CredentialBrokerUnavailable) until it is released; then drop this table and
+# bump the multistore crates.
+[patch.crates-io]
+multistore = { git = "https://github.com/developmentseed/multistore", rev = "89560dc9f48ec7d998e9079d3bc201ecfd093122" }
+multistore-cf-workers = { git = "https://github.com/developmentseed/multistore", rev = "89560dc9f48ec7d998e9079d3bc201ecfd093122" }
+multistore-oidc-provider = { git = "https://github.com/developmentseed/multistore", rev = "89560dc9f48ec7d998e9079d3bc201ecfd093122" }
+multistore-sts = { git = "https://github.com/developmentseed/multistore", rev = "89560dc9f48ec7d998e9079d3bc201ecfd093122" }
+multistore-path-mapping = { git = "https://github.com/developmentseed/multistore", rev = "89560dc9f48ec7d998e9079d3bc201ecfd093122" }
