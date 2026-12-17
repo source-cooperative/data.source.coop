@@ -47,6 +47,10 @@ name = "trace"
 path = "tests/trace.rs"
 
 [[test]]
+name = "error_origin"
+path = "tests/error_origin.rs"
+
+[[test]]
 name = "location_batch"
 path = "tests/location_batch.rs"
 
