@@ -138,6 +138,35 @@ fn relayed_non_xml_5xx_without_upstream_id_is_cloudflare() {
 }
 
 #[test]
+fn gcs_5xx_is_upstream_whatever_its_body() {
+    // Google's front end serves GCS's 502/503 as HTML.
+    let s = Signals {
+        gcs_upload_id: "ADPycdt",
+        content_type: "text/html; charset=UTF-8",
+        ..relayed(503)
+    };
+    assert_eq!(
+        classify(&s, None),
+        is(Origin::Upstream, "upstream_unavailable")
+    );
+    let s = Signals {
+        gcs_upload_id: "ADPycdt",
+        ..relayed(520)
+    };
+    assert_eq!(classify(&s, None).origin, Origin::Upstream);
+}
+
+#[test]
+fn relayed_bodiless_5xx_without_upstream_id_is_upstream() {
+    // A HEAD 5xx has no body and so no content type; Cloudflare's pages have one.
+    let s = Signals {
+        content_type: "",
+        ..relayed(500)
+    };
+    assert_eq!(classify(&s, None), is(Origin::Upstream, "upstream_error"));
+}
+
+#[test]
 fn relayed_xml_5xx_without_upstream_id_is_upstream() {
     assert_eq!(
         classify(&relayed(503), None),

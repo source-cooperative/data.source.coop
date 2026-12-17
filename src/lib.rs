@@ -524,6 +524,7 @@ async fn handle(
         let h = response.headers();
         let hv = |name: &str| h.get(name).ok().flatten().unwrap_or_default();
         let (amz_request_id, ms_request_id) = (hv("x-amz-request-id"), hv("x-ms-request-id"));
+        let gcs_upload_id = hv("x-guploader-uploadid");
         let content_type = hv("content-type");
         let classified = error_origin::classify(
             &Signals {
@@ -531,6 +532,7 @@ async fn handle(
                 relayed,
                 amz_request_id: &amz_request_id,
                 ms_request_id: &ms_request_id,
+                gcs_upload_id: &gcs_upload_id,
                 content_type: &content_type,
                 code: body
                     .as_deref()

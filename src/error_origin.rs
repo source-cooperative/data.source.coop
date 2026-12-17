@@ -10,7 +10,8 @@
 //! Two inputs feed it:
 //!
 //! - [`Signals`]: what the response itself shows. A relayed response keeps the
-//!   upstream's `x-amz-request-id` / `x-ms-request-id`, and its body carries
+//!   upstream's `x-amz-request-id`, `x-ms-request-id` or GCS's
+//!   `x-guploader-uploadid`, and its body carries
 //!   the store's error `Code`. The `server` header is no help: it reads
 //!   `cloudflare` even when S3 answered.
 //! - [`Cause`]: the `ProxyError` the gateway turned into its own error
@@ -166,6 +167,8 @@ pub struct Signals<'a> {
     pub relayed: bool,
     pub amz_request_id: &'a str,
     pub ms_request_id: &'a str,
+    /// GCS's `x-guploader-uploadid`, on every response the store sends.
+    pub gcs_upload_id: &'a str,
     pub content_type: &'a str,
     /// The `<Code>` of an XML error body, if there is one.
     pub code: Option<&'a str>,
@@ -194,12 +197,15 @@ pub fn classify(s: &Signals, cause: Option<&Cause>) -> ErrorOrigin {
         };
     }
     if s.relayed {
-        if let Some(class) = cloudflare_class(s.status) {
-            return ErrorOrigin::new(Cloudflare, class);
-        }
-        // Cloudflare's own error pages are plain text or HTML; a store's are XML.
-        if !s.content_type.contains("xml") {
-            return ErrorOrigin::new(Cloudflare, "cf_other");
+        if s.gcs_upload_id.is_empty() {
+            if let Some(class) = cloudflare_class(s.status) {
+                return ErrorOrigin::new(Cloudflare, class);
+            }
+            // Cloudflare's own error pages are plain text or HTML; a store's
+            // are XML, or have no body (a HEAD) and so no content type.
+            if !s.content_type.is_empty() && !s.content_type.contains("xml") {
+                return ErrorOrigin::new(Cloudflare, "cf_other");
+            }
         }
         return match s.status {
             503 => ErrorOrigin::new(Upstream, "upstream_unavailable"),
