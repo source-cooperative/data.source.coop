@@ -19,6 +19,17 @@
 //! Either way a request makes at most two backend attempts: a read retried
 //! after a hang is not retried again on a `503`, and the other way round.
 //!
+//! **Retries are budgeted.** Retrying into a throttled backend adds load to it
+//! at the moment it asked for less, and S3 SDKs already retry on their side.
+//! So a retry of either kind is only sent while the isolate's retries in the
+//! last [`BUDGET_WINDOW`] stay under `BACKEND_RETRY_BUDGET_RATIO` (10% by
+//! default) of its backend reads in that window, plus a floor of
+//! [`BUDGET_FLOOR`] so a quiet isolate can still retry the odd hang. Over
+//! budget, the `503` (or the miss) goes straight to the client. See
+//! [`RetryBudget`]. The budget is per isolate, so across the fleet it is
+//! approximate: each isolate bounds its own amplification, and the sum is
+//! bounded the same way.
+//!
 //! The bound covers the fetch up to its response headers only. Once they
 //! arrive, the body streams to the client unbounded, so a long range read or a
 //! large object is never cut short. Writes, listings and any request with a
@@ -116,6 +127,106 @@ pub fn unavailable_retry_delay(var: Option<&str>) -> (Option<DelayRange>, Option
     }
 }
 
+/// The ratio used when `BACKEND_RETRY_BUDGET_RATIO` is unset: retries may be at
+/// most 10% of recent backend reads.
+pub const DEFAULT_BUDGET_RATIO: f64 = 0.1;
+
+/// The retry budget ratio from `BACKEND_RETRY_BUDGET_RATIO`, a number from `0`
+/// to `1`. Unset means [`DEFAULT_BUDGET_RATIO`]; anything else falls back to
+/// it and returns a warning to log. `0` leaves only [`BUDGET_FLOOR`].
+pub fn budget_ratio(var: Option<&str>) -> (f64, Option<String>) {
+    let Some(raw) = var.map(str::trim) else {
+        return (DEFAULT_BUDGET_RATIO, None);
+    };
+    match raw.parse::<f64>() {
+        Ok(ratio) if (0.0..=1.0).contains(&ratio) => (ratio, None),
+        _ => (
+            DEFAULT_BUDGET_RATIO,
+            Some(format!(
+                "BACKEND_RETRY_BUDGET_RATIO={raw:?} is not a number from 0 to 1; using {DEFAULT_BUDGET_RATIO}"
+            )),
+        ),
+    }
+}
+
+/// How far back [`RetryBudget`] counts reads and retries.
+pub const BUDGET_WINDOW: Duration = Duration::from_secs(10);
+
+/// Retries a [`RetryBudget`] allows in any window on top of its ratio, so an
+/// isolate with too little traffic to earn one can still retry a rare hang.
+/// One per 10 s per isolate is negligible load on any backend.
+pub const BUDGET_FLOOR: f64 = 1.0;
+
+const BUDGET_SLOTS: usize = BUDGET_WINDOW.as_secs() as usize;
+
+/// A sliding-window retry budget (Google SRE's per-client retry budget, or
+/// Finagle's `RetryBudget`): a retry is allowed while the retries in the last
+/// [`BUDGET_WINDOW`] stay under `ratio` of the reads in it, plus
+/// [`BUDGET_FLOOR`].
+///
+/// Counts are kept in one-second slots, so the window slides a second at a
+/// time. Time is passed in as epoch milliseconds, so the budget runs without a
+/// clock of its own. One budget lives in each isolate; nothing is shared
+/// between isolates.
+#[derive(Debug, Default)]
+pub struct RetryBudget {
+    slots: [Slot; BUDGET_SLOTS],
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Slot {
+    second: u64,
+    reads: u32,
+    retries: u32,
+}
+
+impl RetryBudget {
+    /// Count a backend read: each retryable request counts once, however many
+    /// attempts it makes.
+    pub fn record_read(&mut self, now_ms: f64) {
+        self.slot(now_ms).reads += 1;
+    }
+
+    /// Spend a retry if the budget allows one at `ratio`, and say whether it
+    /// did.
+    pub fn try_spend(&mut self, now_ms: f64, ratio: f64) -> bool {
+        let (reads, retries) = self.usage(now_ms);
+        if f64::from(retries) < BUDGET_FLOOR + ratio * f64::from(reads) {
+            self.slot(now_ms).retries += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The reads and retries counted in the window ending at `now_ms`.
+    pub fn usage(&self, now_ms: f64) -> (u32, u32) {
+        let now = second(now_ms);
+        self.slots
+            .iter()
+            .filter(|s| s.second <= now && now - s.second < BUDGET_SLOTS as u64)
+            .fold((0, 0), |(reads, retries), s| {
+                (reads + s.reads, retries + s.retries)
+            })
+    }
+
+    fn slot(&mut self, now_ms: f64) -> &mut Slot {
+        let now = second(now_ms);
+        let slot = &mut self.slots[(now % BUDGET_SLOTS as u64) as usize];
+        if slot.second != now {
+            *slot = Slot {
+                second: now,
+                ..Slot::default()
+            };
+        }
+        slot
+    }
+}
+
+fn second(now_ms: f64) -> u64 {
+    (now_ms.max(0.0) / 1000.0) as u64
+}
+
 /// Whether a forwarded request may be bounded and sent twice: a `GET` or
 /// `HEAD` that carries no body.
 pub fn is_retryable_read(method: &http::Method, has_body: bool) -> bool {
@@ -173,23 +284,39 @@ pub struct RetryPolicy {
 /// What a read came to.
 #[derive(Debug)]
 pub struct ReadOutcome<T, E> {
-    /// The answer to relay. After a `503` whose retry missed, this is the
-    /// first `503`.
+    /// The answer to relay. After a `503` whose retry missed or was denied,
+    /// this is the first `503`.
     pub result: Result<T, Miss<E>>,
     /// Why the read was retried, if it was.
     pub retried_after: Option<Retried<E>>,
     /// The retry's miss, when the first `503` was relayed in its place.
     pub retry_missed: Option<Miss<E>>,
+    /// A retry was due but the budget denied it, so `result` is the first
+    /// attempt's.
+    pub budget_denied: bool,
+}
+
+impl<T, E> ReadOutcome<T, E> {
+    fn first(result: Result<T, Miss<E>>, budget_denied: bool) -> Self {
+        ReadOutcome {
+            result,
+            retried_after: None,
+            retry_missed: None,
+            budget_denied,
+        }
+    }
 }
 
 /// Run `attempt` under `policy`, with at most two attempts in all. A second
 /// attempt follows a first that misses the time-to-first-byte bound or
-/// fails, or one whose response `is_unavailable` says is a `503`. `sleep` is
-/// the runtime's timer, passed in so the policy runs under any executor.
-pub async fn read_with_retry<T, E, A, AF, S, SF, U>(
+/// fails, or one whose response `is_unavailable` says is a `503`, and only if
+/// `may_retry` (the retry budget) allows it. `sleep` is the runtime's timer,
+/// passed in so the policy runs under any executor.
+pub async fn read_with_retry<T, E, A, AF, S, SF, U, B>(
     mut attempt: A,
     sleep: S,
     is_unavailable: U,
+    may_retry: B,
     policy: RetryPolicy,
 ) -> ReadOutcome<T, E>
 where
@@ -198,45 +325,46 @@ where
     S: Fn(Duration) -> SF,
     SF: Future<Output = ()>,
     U: FnOnce(&T) -> bool,
+    B: FnOnce() -> bool,
 {
-    let retried_after = match bounded(attempt(), &sleep, policy.ttfb_timeout).await {
-        Ok(response) => match policy.unavailable_delay {
-            Some(delay) if is_unavailable(&response) => {
-                sleep(delay).await;
-                return match bounded(attempt(), &sleep, policy.ttfb_timeout).await {
-                    Ok(retry) => ReadOutcome {
-                        result: Ok(retry),
-                        retried_after: Some(Retried::Unavailable { delay }),
-                        retry_missed: None,
-                    },
-                    Err(miss) => ReadOutcome {
-                        result: Ok(response),
-                        retried_after: Some(Retried::Unavailable { delay }),
-                        retry_missed: Some(miss),
-                    },
-                };
-            }
-            _ => {
-                return ReadOutcome {
-                    result: Ok(response),
-                    retried_after: None,
+    let first = bounded(attempt(), &sleep, policy.ttfb_timeout).await;
+    let due = match (&first, policy.unavailable_delay) {
+        (Ok(response), Some(_)) => is_unavailable(response),
+        (Ok(_), None) => false,
+        (Err(_), _) => policy.ttfb_timeout.is_some(),
+    };
+    if !due {
+        return ReadOutcome::first(first, false);
+    }
+    if !may_retry() {
+        return ReadOutcome::first(first, true);
+    }
+    match first {
+        Ok(response) => {
+            let delay = policy.unavailable_delay.unwrap_or_default();
+            sleep(delay).await;
+            let retried_after = Some(Retried::Unavailable { delay });
+            match bounded(attempt(), &sleep, policy.ttfb_timeout).await {
+                Ok(retry) => ReadOutcome {
+                    result: Ok(retry),
+                    retried_after,
                     retry_missed: None,
-                }
-            }
-        },
-        Err(miss) if policy.ttfb_timeout.is_some() => Retried::Missed(miss),
-        Err(miss) => {
-            return ReadOutcome {
-                result: Err(miss),
-                retried_after: None,
-                retry_missed: None,
+                    budget_denied: false,
+                },
+                Err(miss) => ReadOutcome {
+                    result: Ok(response),
+                    retried_after,
+                    retry_missed: Some(miss),
+                    budget_denied: false,
+                },
             }
         }
-    };
-    ReadOutcome {
-        result: bounded(attempt(), &sleep, policy.ttfb_timeout).await,
-        retried_after: Some(retried_after),
-        retry_missed: None,
+        Err(miss) => ReadOutcome {
+            result: bounded(attempt(), &sleep, policy.ttfb_timeout).await,
+            retried_after: Some(Retried::Missed(miss)),
+            retry_missed: None,
+            budget_denied: false,
+        },
     }
 }
 
@@ -265,7 +393,7 @@ pub use worker_backend::ReadRetryBackend;
 
 #[cfg(target_arch = "wasm32")]
 mod worker_backend {
-    use super::{is_retryable_read, read_with_retry, DelayRange, Miss, RetryPolicy};
+    use super::{is_retryable_read, read_with_retry, DelayRange, Miss, RetryBudget, RetryPolicy};
     use bytes::Bytes;
     use http::HeaderMap;
     use multistore::backend::{ForwardResponse, ProxyBackend, RawResponse};
@@ -279,6 +407,12 @@ mod worker_backend {
     use std::sync::Arc;
     use std::time::Duration;
 
+    thread_local! {
+        /// This isolate's retry budget. A Worker isolate runs one thread, so
+        /// every request it serves shares it.
+        static BUDGET: RefCell<RetryBudget> = RefCell::new(RetryBudget::default());
+    }
+
     /// [`WorkerBackend`] with backend reads bounded and retried once. See the
     /// module docs. With both knobs `None` it forwards everything untouched.
     #[derive(Clone)]
@@ -288,6 +422,8 @@ mod worker_backend {
         pub ttfb_timeout: Option<Duration>,
         /// Delay range before retrying a backend `503`; `None` relays it.
         pub unavailable_delay: Option<DelayRange>,
+        /// Retries allowed as a share of the isolate's recent backend reads.
+        pub budget_ratio: f64,
     }
 
     impl ProxyBackend for ReadRetryBackend {
@@ -310,6 +446,7 @@ mod worker_backend {
                 return self.inner.forward(request, body).await;
             }
             let start = js_sys::Date::now();
+            BUDGET.with(|b| b.borrow_mut().record_read(start));
             // The first 503's S3 request id, logged with the retry.
             let first_amz_request_id = RefCell::new(String::new());
             let outcome = read_with_retry(
@@ -336,9 +473,36 @@ mod worker_backend {
                     }
                     true
                 },
+                || {
+                    BUDGET.with(|b| {
+                        b.borrow_mut()
+                            .try_spend(js_sys::Date::now(), self.budget_ratio)
+                    })
+                },
                 policy,
             )
             .await;
+            if outcome.budget_denied {
+                let (first, status) = match &outcome.result {
+                    Ok(response) => ("unavailable", response.status),
+                    Err(miss) => (miss.label(), 0),
+                };
+                let (window_reads, window_retries) =
+                    BUDGET.with(|b| b.borrow().usage(js_sys::Date::now()));
+                tracing::warn!(
+                    request_id = %request.request_id,
+                    method = %request.method,
+                    backend_host = request.url.host_str().unwrap_or_default(),
+                    backend_path = request.url.path(),
+                    first,
+                    first_amz_request_id = %first_amz_request_id.borrow(),
+                    status,
+                    window_reads,
+                    window_retries,
+                    budget_ratio = self.budget_ratio,
+                    "backend read retry skipped: budget exhausted"
+                );
+            }
             if let Some(first) = &outcome.retried_after {
                 let (retry, status) = match (&outcome.retry_missed, &outcome.result) {
                     (Some(miss), Ok(response)) => (miss.label(), response.status),
@@ -371,11 +535,17 @@ mod worker_backend {
                     "backend read retried"
                 );
             }
+            let budget_denied = outcome.budget_denied;
             outcome.result.map_err(|miss| match miss {
                 Miss::Failed(e) => e,
                 Miss::TimedOut => ProxyError::BackendError(format!(
-                    "backend sent no response within {} ms, twice",
-                    policy.ttfb_timeout.unwrap_or_default().as_millis()
+                    "backend sent no response within {} ms, {}",
+                    policy.ttfb_timeout.unwrap_or_default().as_millis(),
+                    if budget_denied {
+                        "and the retry budget is exhausted"
+                    } else {
+                        "twice"
+                    }
                 )),
             })
         }

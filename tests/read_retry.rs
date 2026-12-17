@@ -10,8 +10,9 @@ use futures_executor::block_on;
 use futures_util::future::{self, BoxFuture, FutureExt};
 use http::Method;
 use read_retry::{
-    is_retryable_read, read_with_retry, ttfb_timeout, unavailable_retry_delay, DelayRange, Miss,
-    ReadOutcome, Retried, RetryPolicy, DEFAULT_TTFB_TIMEOUT, DEFAULT_UNAVAILABLE_DELAY,
+    budget_ratio, is_retryable_read, read_with_retry, ttfb_timeout, unavailable_retry_delay,
+    DelayRange, Miss, ReadOutcome, Retried, RetryBudget, RetryPolicy, BUDGET_WINDOW,
+    DEFAULT_BUDGET_RATIO, DEFAULT_TTFB_TIMEOUT, DEFAULT_UNAVAILABLE_DELAY,
 };
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -50,11 +51,24 @@ fn run(script: &[Backend]) -> (ReadOutcome<u16, &'static str>, usize, Vec<Durati
     run_with(TTFB_ONLY, script)
 }
 
-/// [`run`] under `policy`, where a `503` answer counts as unavailable.
+/// [`run`] under `policy`, where a `503` answer counts as unavailable, with a
+/// budget that always allows the retry.
 fn run_with(
     policy: RetryPolicy,
     script: &[Backend],
 ) -> (ReadOutcome<u16, &'static str>, usize, Vec<Duration>) {
+    let (outcome, calls, timers, _) = run_budgeted(policy, true, script);
+    (outcome, calls, timers)
+}
+
+/// [`run_with`], with the budget answering `allow`. Also returns how many
+/// times the budget was asked.
+fn run_budgeted(
+    policy: RetryPolicy,
+    allow: bool,
+    script: &[Backend],
+) -> (ReadOutcome<u16, &'static str>, usize, Vec<Duration>, usize) {
+    let asked = Cell::new(0);
     let calls = Cell::new(0);
     let timers = RefCell::new(Vec::new());
     let outcome = block_on(read_with_retry(
@@ -72,9 +86,13 @@ fn run_with(
             future::ready(())
         },
         |status| *status == 503,
+        || {
+            asked.set(asked.get() + 1);
+            allow
+        },
         policy,
     ));
-    (outcome, calls.get(), timers.into_inner())
+    (outcome, calls.get(), timers.into_inner(), asked.get())
 }
 
 // ── The retry policy ───────────────────────────────────────────────
@@ -143,6 +161,7 @@ fn a_timer_that_never_fires_never_retries() {
         || future::ready(Ok(200)),
         |_| future::pending(),
         |_| false,
+        || true,
         TTFB_ONLY,
     ));
     assert_eq!(outcome.result, Ok(200));
@@ -266,6 +285,113 @@ fn retried_labels_name_the_cause() {
     );
 }
 
+// ── The retry budget ───────────────────────────────────────────────
+
+/// Over budget, a 503 goes straight to the client: one attempt, no delay.
+#[test]
+fn an_exhausted_budget_relays_a_503_without_retrying() {
+    let (outcome, calls, timers, asked) =
+        run_budgeted(BOTH, false, &[Backend::Answers(503), Backend::Answers(200)]);
+    assert_eq!(outcome.result, Ok(503));
+    assert_eq!(outcome.retried_after, None);
+    assert!(outcome.budget_denied);
+    assert_eq!(calls, 1);
+    assert_eq!(asked, 1);
+    assert_eq!(timers, vec![TIMEOUT], "no retry delay");
+}
+
+/// The timeout retry spends the same budget.
+#[test]
+fn an_exhausted_budget_returns_a_miss_without_retrying() {
+    for script in [
+        [Backend::Hangs, Backend::Answers(200)],
+        [Backend::Fails, Backend::Answers(200)],
+    ] {
+        let (outcome, calls, _, _) = run_budgeted(BOTH, false, &script);
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.retried_after, None);
+        assert!(outcome.budget_denied);
+        assert_eq!(calls, 1);
+    }
+}
+
+/// The budget is only asked when a retry is due, so a prompt answer or a
+/// status that is never retried spends nothing.
+#[test]
+fn the_budget_is_asked_only_when_a_retry_is_due() {
+    for status in [200, 206, 404, 500] {
+        let (outcome, _, _, asked) = run_budgeted(BOTH, false, &[Backend::Answers(status)]);
+        assert_eq!(outcome.result, Ok(status));
+        assert!(!outcome.budget_denied);
+        assert_eq!(asked, 0, "{status}");
+    }
+    let (_, _, _, asked) = run_budgeted(TTFB_ONLY, false, &[Backend::Answers(503)]);
+    assert_eq!(asked, 0, "the 503 retry is off");
+}
+
+const T0: f64 = 1_700_000_000_000.0;
+
+fn budget_with_reads(reads: u32, at: f64) -> RetryBudget {
+    let mut budget = RetryBudget::default();
+    for _ in 0..reads {
+        budget.record_read(at);
+    }
+    budget
+}
+
+/// With no reads to earn a share, only the floor of one retry is allowed.
+#[test]
+fn an_idle_budget_allows_only_the_floor() {
+    let mut budget = RetryBudget::default();
+    assert!(budget.try_spend(T0, DEFAULT_BUDGET_RATIO));
+    assert!(!budget.try_spend(T0, DEFAULT_BUDGET_RATIO));
+}
+
+/// 100 reads at 10% earn 10 retries on top of the floor of 1, then no more.
+#[test]
+fn retries_stop_at_the_ratio_of_recent_reads() {
+    let mut budget = budget_with_reads(100, T0);
+    let allowed = (0..50)
+        .filter(|_| budget.try_spend(T0 + 500.0, 0.1))
+        .count();
+    assert_eq!(allowed, 11);
+    assert_eq!(budget.usage(T0 + 500.0), (100, 11));
+}
+
+#[test]
+fn a_zero_ratio_leaves_only_the_floor() {
+    let mut budget = budget_with_reads(1_000, T0);
+    assert!(budget.try_spend(T0, 0.0));
+    assert!(!budget.try_spend(T0, 0.0));
+}
+
+/// Reads and retries older than the window no longer count, so the budget
+/// refills once a burst has passed, and old reads don't fund new retries.
+#[test]
+fn the_window_slides() {
+    let window_ms = BUDGET_WINDOW.as_millis() as f64;
+    let mut budget = budget_with_reads(100, T0);
+    while budget.try_spend(T0, 0.1) {}
+    assert!(!budget.try_spend(T0 + window_ms - 1_000.0, 0.1));
+    // A full window later the old reads and retries are gone: only the floor.
+    assert_eq!(budget.usage(T0 + window_ms), (0, 0));
+    assert!(budget.try_spend(T0 + window_ms, 0.1));
+    assert!(!budget.try_spend(T0 + window_ms, 0.1));
+}
+
+/// Reads spread across the window all count.
+#[test]
+fn reads_across_the_window_add_up() {
+    let mut budget = RetryBudget::default();
+    for second in 0..10 {
+        for _ in 0..10 {
+            budget.record_read(T0 + f64::from(second) * 1_000.0);
+        }
+    }
+    assert_eq!(budget.usage(T0 + 9_000.0), (100, 0));
+    assert_eq!(budget.usage(T0 + 10_000.0), (90, 0));
+}
+
 // ── Which requests qualify ─────────────────────────────────────────
 
 #[test]
@@ -380,4 +506,31 @@ fn the_delay_is_drawn_from_the_range() {
     assert_eq!(range.at(-1.0), range.min);
     assert_eq!(range.at(2.0), range.max);
     assert_eq!(range.at(f64::NAN), range.min);
+}
+
+// ── BACKEND_RETRY_BUDGET_RATIO ─────────────────────────────────────
+
+#[test]
+fn unset_ratio_is_ten_percent() {
+    assert_eq!(budget_ratio(None), (0.1, None));
+    assert_eq!(DEFAULT_BUDGET_RATIO, 0.1);
+}
+
+#[test]
+fn a_ratio_from_zero_to_one_parses() {
+    assert_eq!(budget_ratio(Some(" 0.25 ")), (0.25, None));
+    assert_eq!(budget_ratio(Some("0")), (0.0, None));
+    assert_eq!(budget_ratio(Some("1")), (1.0, None));
+}
+
+#[test]
+fn a_bad_ratio_falls_back_to_the_default_with_a_warning() {
+    for raw in ["1.5", "-0.1", "10%", "", "NaN", "inf"] {
+        let (ratio, warning) = budget_ratio(Some(raw));
+        assert_eq!(ratio, DEFAULT_BUDGET_RATIO, "{raw:?}");
+        assert!(
+            warning.is_some_and(|w| w.contains("BACKEND_RETRY_BUDGET_RATIO")),
+            "{raw:?}"
+        );
+    }
 }

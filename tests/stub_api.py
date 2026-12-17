@@ -98,6 +98,7 @@ RESTRICTED_PRODUCT_JSON = _fixture("product_restricted")
 # Objects named slowdown-* instead answer the first read with S3's 503
 # SlowDown (#311), and slowdown-always-* answer every read with it; the proxy
 # must read a 503 once more after a short delay, and never a third time.
+# Objects named ok-* always answer, so tests can earn retry budget.
 # See test_read_retry.py.
 HANG_PRODUCT = "hang-probe"
 HANG_CONNECTION = "ci-hang-probe"
@@ -110,6 +111,7 @@ HANG_SECONDS = 60
 HANG_OBJECT = bytes(range(256)) * 16
 SLOWDOWN_PREFIX = "slowdown-"
 SLOWDOWN_ALWAYS_PREFIX = "slowdown-always-"
+OK_PREFIX = "ok-"
 SLOWDOWN_BODY = (
     b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SlowDown</Code>'
     b"<Message>Please reduce your request rate.</Message>"
@@ -323,8 +325,9 @@ class Handler(BaseHTTPRequestHandler):
 
 class HangingS3(BaseHTTPRequestHandler):
     """Path-style S3 for the hang probe: the first GET or HEAD of each object
-    never answers, or answers 503 SlowDown for slowdown-* objects; later ones
-    serve HANG_OBJECT, honouring a single Range."""
+    never answers, or answers 503 SlowDown for slowdown-* objects; later ones,
+    and every read of ok-* objects, serve HANG_OBJECT, honouring a single
+    Range."""
 
     def do_GET(self):
         self._read(send_body=True)
@@ -340,7 +343,7 @@ class HangingS3(BaseHTTPRequestHandler):
         name = key.rsplit("/", 1)[-1]
         if name.startswith(SLOWDOWN_ALWAYS_PREFIX) or (n == 1 and name.startswith(SLOWDOWN_PREFIX)):
             return self._slowdown(send_body)
-        if n == 1:
+        if n == 1 and not name.startswith(OK_PREFIX):
             time.sleep(HANG_SECONDS)
             return
         body, status = HANG_OBJECT, 200

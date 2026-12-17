@@ -203,6 +203,17 @@ fn build_config(env: &Env) -> AppConfig {
         tracing::warn!("{warning}");
     }
 
+    // Share of recent backend reads that may be retried (#311). See
+    // `crate::read_retry::RetryBudget`.
+    let var = env
+        .var("BACKEND_RETRY_BUDGET_RATIO")
+        .ok()
+        .map(|v| v.to_string());
+    let (backend_retry_budget_ratio, warning) = crate::read_retry::budget_ratio(var.as_deref());
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+
     AppConfig {
         api_base_url,
         oidc,
@@ -215,6 +226,7 @@ fn build_config(env: &Env) -> AppConfig {
         default_cache_control,
         backend_ttfb_timeout,
         backend_unavailable_delay,
+        backend_retry_budget_ratio,
     }
 }
 
@@ -256,6 +268,10 @@ pub struct AppConfig {
     /// 50–250 ms; `None` (set to `off`) relays the `503`. See
     /// `crate::read_retry`.
     pub backend_unavailable_delay: Option<crate::read_retry::DelayRange>,
+    /// Retries (of either kind) allowed as a share of the isolate's backend
+    /// reads in the last 10 s, from `BACKEND_RETRY_BUDGET_RATIO`. Defaults to
+    /// `0.1`. See `crate::read_retry::RetryBudget`.
+    pub backend_retry_budget_ratio: f64,
 }
 
 pub struct OidcConfig {

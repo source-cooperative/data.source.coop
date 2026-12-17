@@ -10,6 +10,10 @@ Objects named slowdown-* answer their first read with S3's 503 SlowDown
 instead, and slowdown-always-* answer every read with it. The proxy must read
 a 503 once more after BACKEND_503_RETRY_DELAY_MS (50-250 ms unless set), and
 never make a third read.
+
+Retries are budgeted per isolate: at most 10% of the reads in the last 10 s,
+plus one. `wrangler dev` runs one isolate, so a test that needs several
+retries first earns them by reading an ok-* object, which always answers.
 """
 
 import os
@@ -67,7 +71,24 @@ def test_a_prompt_read_is_sent_once():
 SLOWDOWN_LIMIT_SECONDS = 5
 
 
+def earn_retry_budget(reads=30):
+    """Prompt reads that fund ~reads/10 retries for the next 10 s."""
+    for _ in range(reads):
+        assert requests.head(f"{BASE}/ok-budget.bin", timeout=10).status_code == 200
+
+
+def test_over_budget_503s_are_relayed_without_a_retry():
+    # Runs before anything earns budget, so the window holds a few reads at
+    # most: about one retry for ten 503'd objects.
+    keys = [f"slowdown-always-budget-{i}.bin" for i in range(10)]
+    statuses = [requests.get(f"{BASE}/{key}", timeout=60).status_code for key in keys]
+    assert statuses == [503] * 10
+    total = sum(reads("GET", key) for key in keys)
+    assert total < 15, f"{total} backend reads for 10 requests: the budget let most retry"
+
+
 def test_a_503_range_read_is_retried_and_streams_the_range():
+    earn_retry_budget()
     started = time.monotonic()
     resp = requests.get(f"{BASE}/slowdown-range.bin", headers={"Range": "bytes=10-19"}, timeout=60)
     elapsed = time.monotonic() - started
@@ -78,6 +99,7 @@ def test_a_503_range_read_is_retried_and_streams_the_range():
 
 
 def test_a_503_head_is_retried():
+    earn_retry_budget()
     resp = requests.head(f"{BASE}/slowdown-head.bin", timeout=60)
     assert resp.status_code == 200
     assert int(resp.headers["content-length"]) == len(OBJECT)
@@ -85,6 +107,7 @@ def test_a_503_head_is_retried():
 
 
 def test_a_second_503_is_relayed_without_a_third_read():
+    earn_retry_budget()
     resp = requests.get(f"{BASE}/slowdown-always-get.bin", timeout=60)
     assert resp.status_code == 503
     assert reads("GET", "slowdown-always-get.bin") == 2
