@@ -377,7 +377,13 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
         .map_err(|e| ProxyError::Internal(format!("headers build failed: {:?}", e)))?;
     // Only authenticate to the API when we have an identified caller.
     // Anonymous proxy requests hit the API without credentials.
-    if let Some(auth_value) = api_auth.authorization_header_for(caller) {
+    let auth = api_auth.authorization_header_for(caller).await;
+    // An identified caller whose assertion could not be signed (a KMS key can
+    // fail at call time) goes out anonymous. The answer may then hold less
+    // than the caller may see — a product list without its private products —
+    // so it is served but never cached under the caller's key.
+    let unsigned = auth.is_none() && !matches!(caller, ApiCaller::Anonymous);
+    if let Some(auth_value) = auth {
         req_headers
             .set("Authorization", &auth_value)
             .map_err(|e| ProxyError::Internal(format!("header set failed: {:?}", e)))?;
@@ -427,7 +433,9 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
     let result: T = serde_json::from_str(&text)
         .map_err(|e| ProxyError::Internal(format!("JSON parse failed: {} for {}", e, api_url)))?;
 
-    cache_put(&cache, cache_key, &text, ttl_secs).await;
+    if !unsigned {
+        cache_put(&cache, cache_key, &text, ttl_secs).await;
+    }
     Ok(result)
 }
 

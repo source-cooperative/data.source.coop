@@ -20,6 +20,7 @@ mod location_batch;
 mod object_path;
 mod pagination;
 mod platform;
+mod signer;
 mod source_api;
 mod sts;
 mod trace;
@@ -40,9 +41,7 @@ use multistore_cf_workers::{
     collect_js_body, GatewayResponseExt, NoopCredentialRegistry, RequestParts, WorkerBackend,
     WorkerSubscriber,
 };
-use multistore_oidc_provider::backend_auth::{AwsBackendAuth, MaybeOidcAuth};
-use multistore_oidc_provider::route_handler::OidcRouterExt;
-use multistore_oidc_provider::{HttpExchange, OidcCredentialProvider, OidcProviderError};
+use multistore_oidc_provider::{HttpExchange, OidcProviderError};
 use multistore_path_mapping::{MappedRegistry, PathMapping};
 use multistore_sts::jwks::{find_key, JwksCache, JwksResponse};
 use multistore_sts::route_handler::StsRouterExt;
@@ -151,13 +150,6 @@ impl HttpExchange for FetchHttpExchange {
             .map_err(|e| OidcProviderError::HttpError(e.to_string()))
     }
 }
-
-/// Isolate-shared OIDC credential provider for backend federation. The gateway
-/// (and its middleware) are rebuilt per request, but the provider — and its
-/// credential cache — must persist so the proxy doesn't re-mint a JWT and re-run
-/// `AssumeRoleWithWebIdentity` on every request to the same role. Initialized
-/// from the first request's signing config, which is constant for the isolate.
-static OIDC_PROVIDER: OnceLock<OidcCredentialProvider<FetchHttpExchange>> = OnceLock::new();
 
 #[event(fetch)]
 async fn fetch(req: web_sys::Request, env: Env, ctx: Context) -> Result<web_sys::Response> {
@@ -290,8 +282,9 @@ async fn handle(
     };
 
     // ── Build API auth ─────────────────────────────────────────────
+    let signer = signer::Signer::new(&config.oidc.key, &env);
     let api_auth = ApiAuth::new(
-        config.oidc.signer.clone(),
+        signer.clone(),
         config.oidc.issuer.clone(),
         config.api_base_url.clone(),
         trace.clone(),
@@ -365,11 +358,18 @@ async fn handle(
     );
 
     // ── Build router ─────────────────────────────────────────────
-    let mut router = Router::new().with_oidc_discovery(
-        config.oidc.issuer.clone(),
-        std::iter::once(config.oidc.signer.clone())
-            .chain(config.oidc.previous_signer.clone())
-            .collect(),
+    let mut router = signer::with_discovery(
+        Router::new(),
+        &config.oidc.issuer,
+        &std::iter::once((&config.oidc.key.public_key, config.oidc.key.kid.as_str()))
+            .chain(
+                config
+                    .oidc
+                    .previous_key
+                    .as_ref()
+                    .map(|(kid, key)| (key, kid.as_str())),
+            )
+            .collect::<Vec<_>>(),
     );
 
     // Mount STS token exchange only when an audience restriction is configured.
@@ -398,21 +398,15 @@ async fn handle(
     // assertion, exchange it at AWS STS (AssumeRoleWithWebIdentity) over fetch,
     // and inject the temporary credentials so the backend request is signed.
     // A no-op for connections without auth_type=oidc (i.e. unsigned/public).
-    // Reuse the isolate-shared provider so its credential cache stays warm across
-    // requests; `clone()` is cheap and shares that cache.
-    let provider = OIDC_PROVIDER
-        .get_or_init(|| {
-            OidcCredentialProvider::new(
-                config.oidc.signer.clone(),
-                FetchHttpExchange {
-                    client: http_client(),
-                },
-                config.oidc.issuer.clone(),
-                crate::backend_auth::AWS_STS_AUDIENCE.to_string(),
-            )
-        })
-        .clone();
-    let backend_auth = MaybeOidcAuth::Enabled(Box::new(AwsBackendAuth::new(provider)));
+    // Its credential cache is isolate-shared (`signer::CREDENTIALS`), so a role
+    // is not re-assumed on every request.
+    let backend_auth = signer::FederatedAuth {
+        signer,
+        http: FetchHttpExchange {
+            client: http_client(),
+        },
+        issuer: config.oidc.issuer.clone(),
+    };
 
     let gateway = ProxyGateway::new(
         WorkerBackend,

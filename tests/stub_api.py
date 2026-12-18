@@ -19,6 +19,11 @@ deserializes; serde ignores the rest anyway.
 
 CI starts this before `wrangler dev` and points the worker at it via
 SOURCE_API_URL in .dev.vars.
+
+It also stands in for AWS KMS at ``/.kms``, since the proxy signs every
+assertion with KMS and the `OIDC_KMS` binding has no local mode. It answers
+``TrentService.Sign`` with the throwaway key at ``$KMS_SIGNING_KEY`` (a PEM
+file), whose public half CI passes as ``OIDC_PROVIDER_KMS_PUBLIC_KEY``.
 """
 
 import base64
@@ -26,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -200,6 +206,8 @@ def _bearer_subject(authorization):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
+        if path == "/.kms":
+            return self._kms_sign()
         trust = re.fullmatch(r"/api/v1/accounts/([^/]+)/trusts/exchanges", path)
         if trust:
             return self._trust_exchange(unquote(trust.group(1)))
@@ -278,6 +286,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "application/json")
         self.end_headers()
         self.wfile.write(body)
+
+    def _kms_sign(self):
+        """KMS ``Sign`` (RSASSA_PKCS1_V1_5_SHA_256, RAW), as the proxy calls it."""
+        if self.headers.get("X-Amz-Target") != "TrentService.Sign":
+            return self._send(400, b'{"__type":"UnknownOperationException"}')
+        request = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))
+        signature = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", os.environ["KMS_SIGNING_KEY"]],
+            input=base64.b64decode(request["Message"]),
+            capture_output=True,
+            check=True,
+        ).stdout
+        body = {"KeyId": request["KeyId"], "Signature": base64.b64encode(signature).decode()}
+        return self._send(200, json.dumps(body).encode())
 
 
 if __name__ == "__main__":

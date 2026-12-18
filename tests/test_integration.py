@@ -250,10 +250,10 @@ def test_listing_sends_cache_control():
 
 
 def test_control_plane_sends_cache_control():
-    """Discovery and JWKS are served by multistore-oidc-provider through
-    ProxyResult.json, which sets only content-type -- the same header-less state
-    as an object read. They need the default more than objects do: a JWKS cached
-    past an OIDC_PROVIDER_KID_PREVIOUS rotation rejects freshly signed tokens.
+    """Discovery and JWKS are served through ProxyResult.json, which sets only
+    content-type -- the same header-less state as an object read. They need the
+    default more than objects do: a JWKS cached past a key rotation (a new
+    OIDC_PROVIDER_KID) rejects freshly signed tokens.
     """
     for path in ("/.well-known/openid-configuration", "/.well-known/jwks.json"):
         resp = requests.get(f"{PROXY_URL}{path}")

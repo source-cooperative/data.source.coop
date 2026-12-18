@@ -157,81 +157,56 @@ the repository settings UI.
 
 | Secret                       | Description                                              |
 | ---------------------------- | -------------------------------------------------------- |
-| `OIDC_PROVIDER_KEY`          | PEM-encoded PKCS#8 RSA private key for JWT signing       |
-| `OIDC_PROVIDER_KEY_PREVIOUS` | Previous RSA key (optional, during rotation)             |
 | `SESSION_TOKEN_KEY`          | Base64-encoded 32-byte AES key sealing STS credentials   |
 | `IP_HASH_SALT`              | Salt for hashing client IPs in analytics (optional; unset = unsalted, brute-forceable) |
 
 ### Authentication Priority
 
-The proxy authenticates to the Source Cooperative API via minting short-lived JWT (60s TTL) signed with its RSA key and sending it as a `Bearer` token
+The proxy authenticates to the Source Cooperative API via minting short-lived JWT (60s TTL) signed with its KMS key (see [OIDC Provider](#oidc-provider)) and sending it as a `Bearer` token
 
 ## OIDC Provider
 
-When configured with an RSA key, the proxy acts as its own OpenID Connect identity provider. It serves standard discovery endpoints so that relying parties (such as the Source Cooperative API) can verify its JWTs.
-
-### Endpoints
+The proxy acts as its own OpenID Connect identity provider. It signs its JWTs
+(RS256) with an asymmetric AWS KMS key, so the private key never leaves KMS and
+the Worker holds no signing secret (ADR-006). It reaches KMS through the
+`OIDC_KMS` [federated-credentials binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/aws/),
+which trades a Cloudflare-issued token for AWS credentials outside the Worker,
+so it holds no AWS secret either. Relying parties (AWS STS, the Source API)
+verify the JWTs against the proxy's discovery endpoints:
 
 - `GET /.well-known/openid-configuration` — discovery document containing issuer and JWKS URI
 - `GET /.well-known/jwks.json` — public key(s) for JWT signature verification
 
-These endpoints are only active when `OIDC_PROVIDER_KEY` is configured.
+### Configuration
 
-### Setup
+The KMS key, the IAM OIDC provider that trusts Cloudflare's issuer, and the
+role allowed to call `kms:Sign` on the key are defined with AWS CDK and
+deployed by CI. Each environment's Worker config then names them:
 
-Generate an RSA key pair, store it as a GitHub environment secret, and deploy:
+| Var / binding                       | Value                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------- |
+| `OIDC_PROVIDER_KMS_KEY_ARN`         | ARN of the `RSA_2048` `SIGN_VERIFY` key                               |
+| `OIDC_PROVIDER_KMS_PUBLIC_KEY`      | Its public key, as `aws kms get-public-key --query PublicKey --output text` prints it |
+| `OIDC_PROVIDER_KID`                 | The key ID published in JWKS                                          |
+| `[[federated_credentials]] OIDC_KMS` | The signer role's ARN and the key's region                            |
 
-```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out oidc-key.pem
-gh secret set OIDC_PROVIDER_KEY --env production < oidc-key.pem
-```
-
-Verify the endpoints:
-
-```sh
-curl https://data.source.coop/.well-known/openid-configuration
-curl https://data.source.coop/.well-known/jwks.json
-```
+A Worker that names a key but has no `OIDC_KMS` binding refuses to start.
+`OIDC_PROVIDER_KMS_ENDPOINT` overrides the KMS endpoint and lifts that
+requirement; only CI sets it, to point at the stub in `tests/stub_api.py`.
 
 ### Key Rotation
 
-The proxy supports zero-downtime key rotation by serving both active and previous public keys in the JWKS endpoint. Only the active key signs new tokens.
+JWKS serves the active key and, optionally, the previous key's public half, so
+rotation has no downtime. Only the active key signs.
 
-Because CI re-uploads secrets from GitHub on every deploy, rotation happens
-through GitHub environment secrets and `wrangler.toml`, not `wrangler secret put`
-(which the next deploy would silently revert).
-
-**Rotation procedure** (repeat per environment — `preview`, `staging`, `production`):
-
-1. Generate a new RSA key with a new key ID:
-
-   ```sh
-   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out new-key.pem
-   ```
-
-2. Move the current key to the previous slot and stage the new key:
-
-   ```sh
-   # Copy the CURRENT key PEM into the previous slot
-   gh secret set OIDC_PROVIDER_KEY_PREVIOUS --env production < current-key.pem
-   gh secret set OIDC_PROVIDER_KEY --env production < new-key.pem
-   ```
-
-   In `wrangler.toml`, set `OIDC_PROVIDER_KID_PREVIOUS` to the current
-   `OIDC_PROVIDER_KID` value and set `OIDC_PROVIDER_KID` to the new key ID.
-   Merge and let CI deploy.
-
-3. The JWKS endpoint now serves both keys. Wait for relying parties to refresh their JWKS cache.
-
-4. Remove the previous key:
-
-   ```sh
-   gh secret delete OIDC_PROVIDER_KEY_PREVIOUS --env production
-   # The worker-side copy isn't removed by CI, so delete it once manually:
-   wrangler secret delete OIDC_PROVIDER_KEY_PREVIOUS
-   ```
-
-   Remove `OIDC_PROVIDER_KID_PREVIOUS` from `wrangler.toml`, merge, and let CI deploy.
+1. Add a new KMS key to the CDK stack (keep the old one) and let CI deploy it.
+2. In `wrangler.toml`, move the current `OIDC_PROVIDER_KID` and
+   `OIDC_PROVIDER_KMS_PUBLIC_KEY` to `OIDC_PROVIDER_KID_PREVIOUS` and
+   `OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY`, and set the new key's ARN, public key
+   and a new `OIDC_PROVIDER_KID`. Merge and let CI deploy.
+3. Wait for relying parties to refresh their JWKS cache.
+4. Remove the two `*_PREVIOUS` vars, merge, and deploy. Then remove the old key
+   from the stack: CDK retains it, so schedule its deletion in KMS by hand.
 
 ### Rotating `SESSION_TOKEN_KEY`
 
