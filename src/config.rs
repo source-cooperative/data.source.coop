@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::signer::{KmsKey, OidcKey};
-use multistore_oidc_provider::jwt::JwtSigner;
+use crate::signer::{parse_public_key, KmsKey};
 use multistore_sts::sealed_token::TokenKey;
+use rsa::RsaPublicKey;
 use worker::Env;
 
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
@@ -17,7 +17,7 @@ const DEFAULT_CACHE_CONTROL_FALLBACK: &str = "no-cache";
 
 /// Return the process-wide config, parsing env/secrets the first time it's
 /// called. Subsequent calls within the same isolate are free — in particular,
-/// the RSA OIDC signing keys are parsed from PEM exactly once.
+/// the OIDC public keys are parsed exactly once.
 pub fn load_config(env: &Env) -> &'static AppConfig {
     CONFIG.get_or_init(|| build_config(env))
 }
@@ -37,72 +37,55 @@ fn build_config(env: &Env) -> AppConfig {
             .expect("OIDC_PROVIDER_ISSUER must be set")
             .to_string();
 
-        // The active key: in KMS when `OIDC_PROVIDER_KMS_KEY_ARN` is set
-        // (signing through the `OIDC_KMS` binding), otherwise the PEM secret.
-        let key = match env.var("OIDC_PROVIDER_KMS_KEY_ARN") {
-            Ok(arn) => {
-                if env.secret("OIDC_PROVIDER_KEY").is_ok() {
-                    tracing::warn!(
-                        "OIDC_PROVIDER_KEY is set but unused: signing with \
-                         OIDC_PROVIDER_KMS_KEY_ARN; delete the secret, or move it to \
-                         OIDC_PROVIDER_KEY_PREVIOUS while relying parties pick up the new kid"
-                    );
-                }
-                let public_key = env
-                    .var("OIDC_PROVIDER_KMS_PUBLIC_KEY")
-                    .expect(
-                        "OIDC_PROVIDER_KMS_PUBLIC_KEY must be set with OIDC_PROVIDER_KMS_KEY_ARN",
-                    )
-                    .to_string();
-                // Without the binding every assertion would fail per request,
-                // and API calls would quietly go out anonymous: fail here.
-                let has_binding = js_sys::Reflect::get(env.as_ref(), &"OIDC_KMS".into())
-                    .is_ok_and(|b| !b.is_undefined());
-                assert!(
-                    has_binding,
-                    "OIDC_PROVIDER_KMS_KEY_ARN is set but the OIDC_KMS binding is not"
+        // Signing is KMS-only: no private key is ever handed to the Worker.
+        for name in ["OIDC_PROVIDER_KEY", "OIDC_PROVIDER_KEY_PREVIOUS"] {
+            if env.secret(name).is_ok() {
+                tracing::warn!(
+                    "{name} is set but unused: the proxy signs with KMS. Delete it \
+                     (`wrangler secret delete {name}`) so no private key stays on the Worker"
                 );
-                OidcKey::Kms(
-                    KmsKey::new(arn.to_string(), kid, &public_key)
-                        .expect("invalid OIDC_PROVIDER_KMS_KEY_ARN / OIDC_PROVIDER_KMS_PUBLIC_KEY"),
-                )
             }
-            Err(_) => {
-                let pem = env
-                    .secret("OIDC_PROVIDER_KEY")
-                    .expect("OIDC_PROVIDER_KEY must be set")
-                    .to_string();
-                OidcKey::Pem(
-                    JwtSigner::from_pem(&pem, kid, 60)
-                        .expect("failed to create JwtSigner from OIDC_PROVIDER_KEY"),
-                )
-            }
-        };
-
-        // Optional previous key for rotation
-        let previous_key = env
-            .secret("OIDC_PROVIDER_KEY_PREVIOUS")
+        }
+        let endpoint = env
+            .var("OIDC_PROVIDER_KMS_ENDPOINT")
             .ok()
-            .and_then(|prev_pem| {
-                let prev_kid = match env.var("OIDC_PROVIDER_KID_PREVIOUS") {
-                    Ok(k) => k.to_string(),
-                    Err(_) => {
-                        tracing::warn!(
-                            "OIDC_PROVIDER_KEY_PREVIOUS is set but OIDC_PROVIDER_KID_PREVIOUS \
-                             is missing -- previous key omitted from JWKS; set \
-                             OIDC_PROVIDER_KID_PREVIOUS to complete rotation"
-                        );
-                        return None;
-                    }
-                };
-                match JwtSigner::from_pem(&prev_pem.to_string(), prev_kid, 60) {
-                    Ok(s) => Some(OidcKey::Pem(s)),
-                    Err(e) => {
-                        tracing::warn!("failed to load previous OIDC key: {}", e);
-                        None
-                    }
-                }
-            });
+            .map(|v| v.to_string());
+        // Without the binding every assertion would fail per request, and API
+        // calls would quietly go out anonymous: fail here instead. Only an
+        // overridden endpoint (CI's stub) is reached without it.
+        assert!(
+            endpoint.is_some() || crate::signer::kms_binding(env).is_some(),
+            "the OIDC_KMS federated-credentials binding is not configured"
+        );
+        let key = KmsKey::new(
+            env.var("OIDC_PROVIDER_KMS_KEY_ARN")
+                .expect("OIDC_PROVIDER_KMS_KEY_ARN must be set")
+                .to_string(),
+            kid,
+            &env.var("OIDC_PROVIDER_KMS_PUBLIC_KEY")
+                .expect("OIDC_PROVIDER_KMS_PUBLIC_KEY must be set")
+                .to_string(),
+            endpoint,
+        )
+        .expect("invalid OIDC_PROVIDER_KMS_KEY_ARN / OIDC_PROVIDER_KMS_PUBLIC_KEY");
+
+        // The key signing before this one, still served in JWKS (public half
+        // only) while relying parties may hold tokens it signed or a cached
+        // JWKS without the new key.
+        let previous_key = match (
+            env.var("OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY"),
+            env.var("OIDC_PROVIDER_KID_PREVIOUS"),
+        ) {
+            (Ok(public_key), Ok(kid)) => Some((
+                kid.to_string(),
+                parse_public_key(&public_key.to_string())
+                    .expect("invalid OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY"),
+            )),
+            (Err(_), Err(_)) => None,
+            _ => panic!(
+                "OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY and OIDC_PROVIDER_KID_PREVIOUS are set together or not at all"
+            ),
+        };
 
         OidcConfig {
             key,
@@ -262,7 +245,7 @@ pub struct AppConfig {
 
 pub struct OidcConfig {
     pub issuer: String,
-    pub key: OidcKey,
-    /// Previous key for rotation — served in JWKS but not used for signing.
-    pub previous_key: Option<OidcKey>,
+    pub key: KmsKey,
+    /// Previous key's `kid` and public half — served in JWKS, never signs.
+    pub previous_key: Option<(String, RsaPublicKey)>,
 }

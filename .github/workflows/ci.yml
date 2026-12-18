@@ -108,11 +108,13 @@ jobs:
       - name: Install wrangler
         run: npm install -g wrangler@4
       - name: Generate test secrets
-        # Required by `load_config` in src/config.rs (`JwtSigner::from_pem` and
-        # `TokenKey::from_base64` validate at startup). The signing key is a
-        # throwaway: CI never holds a real signing identity, so a compromised
-        # dependency in this job can't mint federation assertions any AWS role
-        # trusts. Federated end-to-end coverage lives in the deployed-environment
+        # Required by `load_config` in src/config.rs (the KMS key config and
+        # `TokenKey::from_base64` validate at startup). The proxy signs with
+        # KMS, which has no local mode, so OIDC_PROVIDER_KMS_ENDPOINT points it
+        # at the Source API stub's fake KMS (tests/stub_api.py), which signs
+        # with a throwaway key: CI never holds a real signing identity, so a
+        # compromised dependency in this job can't mint federation assertions
+        # any AWS role trusts. Federated end-to-end coverage lives in the deployed-environment
         # smoke tests (tests/test_federation.py, wired into staging.yml) instead.
         # Inbound callers authenticate with GitHub Actions OIDC tokens. GitHub
         # is a platform issuer, as in production: PLATFORM_ISSUERS names the
@@ -126,7 +128,9 @@ jobs:
         run: |
           {
             openssl genpkey -algorithm RSA -out /tmp/oidc.pem -pkeyopt rsa_keygen_bits:2048
-            printf 'OIDC_PROVIDER_KEY="%s"\n' "$(cat /tmp/oidc.pem)"
+            echo "OIDC_PROVIDER_KMS_KEY_ARN=arn:aws:kms:us-west-2:000000000000:key/ci"
+            echo "OIDC_PROVIDER_KMS_PUBLIC_KEY=$(openssl pkey -in /tmp/oidc.pem -pubout -outform DER | base64 -w0)"
+            echo "OIDC_PROVIDER_KMS_ENDPOINT=http://localhost:9000/.kms"
             echo "SESSION_TOKEN_KEY=$(openssl rand -base64 32)"
             echo "AUTH_ISSUER=https://auth.example.invalid"
             echo "AUTH_AUDIENCE=not-the-data-proxy"
@@ -180,7 +184,7 @@ jobs:
         # read 502'd). The stub serves an unsigned connection; object reads
         # still hit the real public bucket. See tests/stub_api.py.
         run: |
-          python3 tests/stub_api.py > /tmp/stub_api.log 2>&1 &
+          KMS_SIGNING_KEY=/tmp/oidc.pem python3 tests/stub_api.py > /tmp/stub_api.log 2>&1 &
           curl --retry 30 --retry-delay 1 --retry-connrefused --silent --fail \
             http://localhost:9000/api/v1/products/cholmes/admin-boundaries > /dev/null
       - name: Start wrangler dev

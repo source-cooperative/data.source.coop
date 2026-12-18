@@ -41,12 +41,8 @@ on:
         required: true
       CLOUDFLARE_ACCOUNT_ID:
         required: true
-      OIDC_PROVIDER_KEY:
-        required: true
       SESSION_TOKEN_KEY:
         required: true
-      OIDC_PROVIDER_KEY_PREVIOUS:
-        required: false
       IP_HASH_SALT:
         required: false
 
@@ -124,10 +120,11 @@ jobs:
       # version whenever a secret changes, and nothing says that version keeps
       # the tag below. GitHub environment secrets are the source of truth:
       # anything set here is re-uploaded on every deploy, overwriting values
-      # set manually via `wrangler secret put`. OIDC_PROVIDER_KEY_PREVIOUS and
-      # IP_HASH_SALT are included only when the GitHub secret is set
-      # (IP_HASH_SALT is optional: the worker falls back to unsalted hashes
-      # and warns, so a missing salt must not fail the deploy).
+      # set manually via `wrangler secret put`. IP_HASH_SALT is included only
+      # when the GitHub secret is set (it is optional: the worker falls back
+      # to unsalted hashes and warns, so a missing salt must not fail the
+      # deploy). The OIDC signing key is not a secret at all: it stays in KMS
+      # (ADR-006), and its ARN and public key are plain vars in the config.
       #
       # The version is tagged with the release (v2.5.6) on production and the
       # short commit SHA elsewhere. Workers Logs and every Workers Issue
@@ -137,9 +134,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          OIDC_PROVIDER_KEY: ${{ secrets.OIDC_PROVIDER_KEY }}
           SESSION_TOKEN_KEY: ${{ secrets.SESSION_TOKEN_KEY }}
-          OIDC_PROVIDER_KEY_PREVIOUS: ${{ secrets.OIDC_PROVIDER_KEY_PREVIOUS }}
           IP_HASH_SALT: ${{ secrets.IP_HASH_SALT }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -148,12 +143,10 @@ jobs:
           # environment. Without this, jq emits an empty value, the deploy
           # succeeds, the job goes green — and every request to the worker
           # panics in load_config (the worker cannot boot without these).
-          [ -n "$OIDC_PROVIDER_KEY" ] || { echo "::error::OIDC_PROVIDER_KEY is not set in the '${{ inputs.environment }}' environment"; exit 1; }
           [ -n "$SESSION_TOKEN_KEY" ] || { echo "::error::SESSION_TOKEN_KEY is not set in the '${{ inputs.environment }}' environment"; exit 1; }
           SECRETS_FILE="$RUNNER_TEMP/worker-secrets.json"
           trap 'rm -f "$SECRETS_FILE"' EXIT
-          (umask 077; jq -n '{OIDC_PROVIDER_KEY: env.OIDC_PROVIDER_KEY, SESSION_TOKEN_KEY: env.SESSION_TOKEN_KEY}
-                 + (if (env.OIDC_PROVIDER_KEY_PREVIOUS // "") != "" then {OIDC_PROVIDER_KEY_PREVIOUS: env.OIDC_PROVIDER_KEY_PREVIOUS} else {} end)
+          (umask 077; jq -n '{SESSION_TOKEN_KEY: env.SESSION_TOKEN_KEY}
                  + (if (env.IP_HASH_SALT // "") != "" then {IP_HASH_SALT: env.IP_HASH_SALT} else {} end)' \
             > "$SECRETS_FILE")
 

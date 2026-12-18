@@ -361,8 +361,14 @@ async fn handle(
     let mut router = signer::with_discovery(
         Router::new(),
         &config.oidc.issuer,
-        &std::iter::once(&config.oidc.key)
-            .chain(config.oidc.previous_key.as_ref())
+        &std::iter::once((&config.oidc.key.public_key, config.oidc.key.kid.as_str()))
+            .chain(
+                config
+                    .oidc
+                    .previous_key
+                    .as_ref()
+                    .map(|(kid, key)| (key, kid.as_str())),
+            )
             .collect::<Vec<_>>(),
     );
 

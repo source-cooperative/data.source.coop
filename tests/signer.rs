@@ -39,8 +39,13 @@ fn a_kms_signed_jwt_verifies_against_the_configured_public_key() {
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)
         .unwrap();
-    let key = KmsKey::new(ARN.into(), "data-proxy-2".into(), &pem).unwrap();
-    assert_eq!(key.endpoint(), "https://kms.us-west-2.amazonaws.com/");
+    let key = KmsKey::new(ARN.into(), "data-proxy-2".into(), &pem, None).unwrap();
+    assert_eq!(key.endpoint, "https://kms.us-west-2.amazonaws.com/");
+    let stub = Some("http://localhost:9000/.kms".to_string());
+    let alias = "arn:aws:kms:us-west-2:123456789012:alias/data-proxy-oidc-production";
+    assert!(KmsKey::new(alias.into(), "k".into(), &pem, None).is_ok());
+    let overridden = KmsKey::new(ARN.into(), "k".into(), &pem, stub.clone()).unwrap();
+    assert_eq!(Some(overridden.endpoint), stub);
 
     let input = signing_input(
         &key.kid,
@@ -88,7 +93,7 @@ fn a_kms_error_is_an_error_not_a_token() {
 }
 
 #[test]
-fn only_a_kms_key_arn_names_a_region() {
+fn only_a_kms_key_or_alias_arn_names_a_region() {
     let pem = RsaPrivateKey::new(&mut rand_core::OsRng, 2048)
         .unwrap()
         .to_public_key()
@@ -96,10 +101,14 @@ fn only_a_kms_key_arn_names_a_region() {
         .unwrap();
     for arn in [
         "alias/proxy",
-        "arn:aws:kms:us-west-2:123456789012:alias/proxy",
+        "arn:aws:kms:us-west-2:123456789012:user/proxy",
+        "arn:aws:kms::123456789012:key/x",
         "1234abcd",
     ] {
-        assert!(KmsKey::new(arn.into(), "k".into(), &pem).is_err(), "{arn}");
+        assert!(
+            KmsKey::new(arn.into(), "k".into(), &pem, None).is_err(),
+            "{arn}"
+        );
     }
 }
 
@@ -128,9 +137,9 @@ fn the_public_key_parses_as_kms_prints_it_or_as_pem() {
         ),
         ("escaped pem", pem.trim_end().replace('\n', "\\n")),
     ] {
-        let key =
-            KmsKey::new(ARN.into(), "k".into(), &text).unwrap_or_else(|e| panic!("{form}: {e}"));
+        let key = KmsKey::new(ARN.into(), "k".into(), &text, None)
+            .unwrap_or_else(|e| panic!("{form}: {e}"));
         assert_eq!(key.public_key, public, "{form}");
     }
-    assert!(KmsKey::new(ARN.into(), "k".into(), "not a key").is_err());
+    assert!(parse_public_key("not a key").is_err());
 }

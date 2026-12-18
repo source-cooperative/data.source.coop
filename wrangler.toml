@@ -25,7 +25,15 @@ LOG_LEVEL = "WARN"
 # proxy already answers If-None-Match with a 304). Set to "" to send no header.
 # DEFAULT_CACHE_CONTROL = "no-cache"
 OIDC_PROVIDER_ISSUER = "https://data.source.coop" 
-OIDC_PROVIDER_KID = "data-proxy-1" 
+OIDC_PROVIDER_KID = "data-proxy-2"
+OIDC_PROVIDER_KMS_KEY_ARN = "arn:aws:kms:us-west-2:417712557820:alias/data-proxy-oidc-production"
+# The key's public half, from the infra deploy's job summary. Until it is set
+# the Worker refuses to start: there is no other signing key.
+OIDC_PROVIDER_KMS_PUBLIC_KEY = "SET_FROM_INFRA_DEPLOY"
+# The PEM key that signed before KMS, served in JWKS (public half only) until
+# relying parties have fetched the KMS key. Remove after the cutover.
+OIDC_PROVIDER_KID_PREVIOUS = "data-proxy-1"
+OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsBqtcdQyplwR1knTSZdUBNB3nu1t9oAouc8gtkHgT2KGoa/fcFLESk0EbUxLYh1SSnSTnJjFDTeIXdTXzkTV6neE6E5zJMZhoiQCKnw7FHuhUrxnFx7Ze0aOTvPJ86+cCmzrq4DPzyfCWfTZeTcA+GFv1h0NPW7Dir9y8vV7ChdGejR4Fjd5mFnLvyiOE6dfX0qJpN68WOPX8XiwBJWmUngR9kD6wVejCCr/7SYCBph3qp3K1BD149r1wWXDcXwNldtZ14+0HY5bbYTnyxAMU2D7thpAMo6EVq11DZTORRMH/hBMi/yLTOT9//hXcsTSvbJgijwHHddb3ZxRIsyLwwIDAQAB"
 # Platform identity providers, each with the audiences its tokens must carry.
 # A platform token acts as the account RoleArn names, if that account trusts
 # its issuer and subject (ADR-014). GitHub Actions workflows mint their token
@@ -39,30 +47,13 @@ STS_MAX_SESSION_DURATION_SECS = "43200"
 
 # Required secrets (managed as GitHub environment secrets; CI re-uploads them
 # via `wrangler secret bulk` on every deploy — see .github/workflows/deploy.yml):
-#   OIDC_PROVIDER_KEY          - PEM-encoded PKCS#8 RSA private key (active;
-#                                not needed when signing with KMS, below)
 #   SESSION_TOKEN_KEY          - base64-encoded 32-byte AES key for sealing STS credentials
-#   OIDC_PROVIDER_KEY_PREVIOUS - PEM-encoded previous key (optional, for rotation)
 #   IP_HASH_SALT               - salt for hashing client IPs in analytics
 #                                (optional; unset = unsalted, brute-forceable)
-# Optional vars for key rotation:
-#   OIDC_PROVIDER_KID_PREVIOUS - Key ID for previous key
-# Optional vars to sign with an AWS KMS key instead of OIDC_PROVIDER_KEY (the
-# private key then never leaves KMS). Both are needed, plus the binding below:
-#   OIDC_PROVIDER_KMS_KEY_ARN    - ARN of an RSA_2048 SIGN_VERIFY key
-#   OIDC_PROVIDER_KMS_PUBLIC_KEY - its public key: the base64 that `aws kms
-#                                  get-public-key --query PublicKey --output text`
-#                                  prints, bare or as PEM
-# Give it a new OIDC_PROVIDER_KID and keep the PEM key as *_PREVIOUS until
-# relying parties have fetched the new JWKS. The Worker reaches KMS through a
-# federated-credentials binding (no AWS secret), whose role needs only
-# kms:Sign on that key and must trust
-# oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated with sub worker:<WORKER_ID>:
-#   [[federated_credentials]]
-#   binding = "OIDC_KMS"
-#   provider = "aws"
-#   role_arn = "arn:aws:iam::<ACCOUNT>:role/data-proxy-oidc-signer"
-#   region = "us-west-2"
+# The OIDC signing key is not a secret: it stays in AWS KMS (ADR-006). The
+# OIDC_PROVIDER_KMS_* vars name it, and the OIDC_KMS binding below reaches it
+# with no AWS secret. infra/ defines the key, the signer roles and the IAM
+# OIDC provider that trusts Cloudflare's issuer. See README "OIDC Provider".
 # Recommended vars:
 # Required vars (to enable /.sts token exchange):
 #   AUTH_AUDIENCE - comma-separated OAuth client_id(s) that /.sts subject tokens
@@ -118,6 +109,12 @@ name = "STS_EXCHANGE_LIMIT"
 namespace_id = "1001"
 simple = { limit = 100, period = 60 }
 
+[[federated_credentials]]
+binding = "OIDC_KMS"
+provider = "aws"
+role_arn = "arn:aws:iam::417712557820:role/data-proxy-oidc-signer-production"
+region = "us-west-2"
+
 [env.staging]
 routes = [
   {pattern = "data.staging.coolnewgeo.com/*", zone_name = "coolnewgeo.com"},
@@ -129,10 +126,24 @@ LOG_LEVEL = "DEBUG"
 AUTH_AUDIENCE = "1123dfa8-469f-44fe-b9f4-9b76f06fd325,a79c9537-be78-454a-9ea1-b96a1be811cc"  # staging Ory client_ids: frontend + source-coop-cli
 AUTH_ISSUER = "https://auth.staging.source.coop"
 OIDC_PROVIDER_ISSUER = "https://data.staging.source.coop"
-OIDC_PROVIDER_KID = "data-proxy-1"
+OIDC_PROVIDER_KID = "data-proxy-2"
+OIDC_PROVIDER_KMS_KEY_ARN = "arn:aws:kms:us-west-2:417712557820:alias/data-proxy-oidc-staging"
+# The key's public half, from the infra deploy's job summary. Until it is set
+# the Worker refuses to start: there is no other signing key.
+OIDC_PROVIDER_KMS_PUBLIC_KEY = "SET_FROM_INFRA_DEPLOY"
+# The PEM key that signed before KMS, served in JWKS (public half only) until
+# relying parties have fetched the KMS key. Remove after the cutover.
+OIDC_PROVIDER_KID_PREVIOUS = "data-proxy-1"
+OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA83Fs9JEz1lkOzV9WIhZFKKykbUX8PlXxWrIVfyI8TQIx/UrZYIYpvj1FBZFww4cIJIAPsuX+8cOg6LleN2C3VeNUrIs34Vo3X5igP5qdzhuUU/WMeesMGAdTMEEkque+Mjb2q9Cyf5r6tGMyfu7p4QCg5O4t8fgDVSvUxvWxIhkiYuvDiNOY4A1/7uc9eNBvIgwX871tBGayFygS3SDUsY35q9dC7/1o3GGss6sMU9CsVlpk9UlFy1AfGT3WxBF5krb9nLQMsZ7u1JZOwfoEAkpZfR5u8YLAbY670j+rSe3fhRTQDciLcshc7NKSZ1QvQpsHe1I2YEiU5jFunhbUrQIDAQAB"
 PLATFORM_ISSUERS = '{"https://token.actions.githubusercontent.com": ["https://data.staging.source.coop"]}'
 SOURCE_API_URL = "https://staging.source.coop"
 STS_MAX_SESSION_DURATION_SECS = "43200"  # 12h ceiling for client-requested /.sts DurationSeconds
+
+[[env.staging.federated_credentials]]
+binding = "OIDC_KMS"
+provider = "aws"
+role_arn = "arn:aws:iam::417712557820:role/data-proxy-oidc-signer-staging"
+region = "us-west-2"
 
 [[env.staging.analytics_engine_datasets]]
 binding = "ANALYTICS"

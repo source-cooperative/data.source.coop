@@ -1,13 +1,12 @@
-//! The proxy's OIDC signing key, held either as a PEM secret or in AWS KMS
-//! (ADR-006).
+//! The proxy's OIDC signing key, in AWS KMS (ADR-006).
 //!
-//! With `OIDC_PROVIDER_KMS_KEY_ARN` set, the proxy's assertions are signed by
-//! an asymmetric KMS key whose private half never leaves AWS. The Worker
-//! reaches KMS through the `OIDC_KMS` federated-credentials binding, which
-//! exchanges a Cloudflare-issued token for AWS credentials inside the runtime,
-//! so the Worker holds no AWS secret either. The JWT's header and claims are
-//! laid out exactly as multistore's `JwtSigner` lays them out, so relying
-//! parties see no difference beyond the `kid`.
+//! The proxy's assertions are signed by an asymmetric KMS key whose private
+//! half never leaves AWS. The Worker reaches KMS through the `OIDC_KMS`
+//! federated-credentials binding, which exchanges a Cloudflare-issued token
+//! for AWS credentials inside the runtime, so the Worker holds no secret for
+//! either. The JWT's header and claims are laid out exactly as multistore's
+//! `JwtSigner` lays them out, so relying parties see no difference beyond the
+//! `kid`.
 //!
 //! The wire format (claims, KMS `Sign` body, response decoding) is plain Rust
 //! and tested natively in `tests/signer.rs`; the Worker half is wasm-only.
@@ -21,51 +20,63 @@ use sha2::{Digest, Sha256};
 /// Lifetime of a minted assertion, matching the PEM signer's.
 pub(crate) const TTL_SECS: i64 = 60;
 
-/// An asymmetric RSA KMS key the proxy signs with.
+/// An RSA public key from config: the one-line base64 SPKI DER that `aws kms
+/// get-public-key` prints, bare or between `BEGIN/END PUBLIC KEY` lines,
+/// wrapped at any width.
+pub(crate) fn parse_public_key(public_key: &str) -> Result<RsaPublicKey, String> {
+    // Strict PEM parsing wants 64-column lines, which KMS's one-line output is
+    // not: drop the armour and whitespace and read the DER. A var set on one
+    // line may carry its breaks as a literal `\n`.
+    let base64: String = public_key
+        .replace("\\n", "\n")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("-----"))
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    let der = STANDARD
+        .decode(base64)
+        .map_err(|e| format!("bad public key: not base64: {e}"))?;
+    RsaPublicKey::from_public_key_der(&der).map_err(|e| format!("bad public key: {e}"))
+}
+
+/// The asymmetric RSA KMS key the proxy signs with.
 pub(crate) struct KmsKey {
     pub arn: String,
-    pub region: String,
     pub kid: String,
     pub public_key: RsaPublicKey,
+    /// The KMS endpoint: the key's regional endpoint, unless config overrides
+    /// it (CI points it at a stub that signs with a throwaway key).
+    pub endpoint: String,
+    /// Whether `endpoint` is real KMS, reached through the `OIDC_KMS` binding.
+    /// An overridden endpoint is called directly.
+    pub via_binding: bool,
 }
 
 impl KmsKey {
-    /// `arn` is the key's full ARN (its region names the KMS endpoint);
-    /// `public_key` is its SPKI public key: the one-line base64 DER that
-    /// `aws kms get-public-key` returns, bare or between `BEGIN/END PUBLIC
-    /// KEY` lines, wrapped at any width. The public key is configured rather
-    /// than fetched so JWKS needs no KMS call.
-    pub fn new(arn: String, kid: String, public_key: &str) -> Result<Self, String> {
+    /// `public_key` is the key's own, as [`parse_public_key`] reads it. It is
+    /// configured rather than fetched so JWKS needs no KMS call.
+    pub fn new(
+        arn: String,
+        kid: String,
+        public_key: &str,
+        endpoint: Option<String>,
+    ) -> Result<Self, String> {
         let region = match arn.split(':').collect::<Vec<_>>()[..] {
-            ["arn", _, "kms", region, _, key] if !region.is_empty() && key.starts_with("key/") => {
+            // A key or an alias: KMS signs with the key an alias names.
+            ["arn", _, "kms", region, _, key]
+                if !region.is_empty() && (key.starts_with("key/") || key.starts_with("alias/")) =>
+            {
                 region.to_string()
             }
             _ => return Err(format!("not a KMS key ARN: {arn}")),
         };
-        // Strict PEM parsing wants 64-column lines, which KMS's one-line
-        // output is not: drop the armour and whitespace and read the DER. A
-        // var set on one line may carry its breaks as a literal `\n`.
-        let base64: String = public_key
-            .replace("\\n", "\n")
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("-----"))
-            .flat_map(|line| line.split_whitespace())
-            .collect();
-        let der = STANDARD
-            .decode(base64)
-            .map_err(|e| format!("bad KMS public key: not base64: {e}"))?;
-        let public_key = RsaPublicKey::from_public_key_der(&der)
-            .map_err(|e| format!("bad KMS public key: {e}"))?;
         Ok(Self {
+            public_key: parse_public_key(public_key)?,
+            via_binding: endpoint.is_none(),
+            endpoint: endpoint.unwrap_or_else(|| format!("https://kms.{region}.amazonaws.com/")),
             arn,
-            region,
             kid,
-            public_key,
         })
-    }
-
-    pub fn endpoint(&self) -> String {
-        format!("https://kms.{}.amazonaws.com/", self.region)
     }
 }
 
@@ -156,7 +167,6 @@ mod worker_half {
     use multistore_oidc_provider::cache::CredentialCache;
     use multistore_oidc_provider::exchange::aws::AwsExchange;
     use multistore_oidc_provider::exchange::CredentialExchange;
-    use multistore_oidc_provider::jwt::JwtSigner;
     use multistore_oidc_provider::{HttpExchange, OidcProviderError};
     use std::borrow::Cow;
     use std::collections::HashMap;
@@ -166,30 +176,6 @@ mod worker_half {
 
     /// Name of the federated-credentials binding that reaches KMS.
     const KMS_BINDING: &str = "OIDC_KMS";
-
-    /// Where the proxy's signing key lives.
-    // One per isolate, in the static config: boxing would save nothing.
-    #[allow(clippy::large_enum_variant)]
-    pub(crate) enum OidcKey {
-        Pem(JwtSigner),
-        Kms(KmsKey),
-    }
-
-    impl OidcKey {
-        pub fn kid(&self) -> &str {
-            match self {
-                OidcKey::Pem(s) => s.kid(),
-                OidcKey::Kms(k) => &k.kid,
-            }
-        }
-
-        pub fn public_key(&self) -> &RsaPublicKey {
-            match self {
-                OidcKey::Pem(s) => s.public_key(),
-                OidcKey::Kms(k) => &k.public_key,
-            }
-        }
-    }
 
     /// Assertions minted through KMS, reused while at least half their
     /// lifetime remains: the Source API is called with one on every cache
@@ -212,21 +198,26 @@ mod worker_half {
     /// Mints the proxy's assertions for one request. Cheap to clone.
     #[derive(Clone)]
     pub(crate) struct Signer {
-        key: &'static OidcKey,
+        key: &'static KmsKey,
         /// The `OIDC_KMS` binding, looked up per request: a JS object cannot
-        /// live in the isolate-wide config.
+        /// live in the isolate-wide config. Unused when config points the
+        /// endpoint elsewhere; the call then goes through the global `fetch`.
         kms: Option<JsValue>,
     }
 
+    /// The `OIDC_KMS` binding, if this Worker has one.
+    pub(crate) fn kms_binding(env: &worker::Env) -> Option<JsValue> {
+        js_sys::Reflect::get(env.as_ref(), &KMS_BINDING.into())
+            .ok()
+            .filter(|b| !b.is_undefined())
+    }
+
     impl Signer {
-        pub fn new(key: &'static OidcKey, env: &worker::Env) -> Self {
-            let kms = match key {
-                OidcKey::Kms(_) => js_sys::Reflect::get(env.as_ref(), &KMS_BINDING.into())
-                    .ok()
-                    .filter(|b| !b.is_undefined()),
-                OidcKey::Pem(_) => None,
-            };
-            Self { key, kms }
+        pub fn new(key: &'static KmsKey, env: &worker::Env) -> Self {
+            Self {
+                key,
+                kms: kms_binding(env).filter(|_| key.via_binding),
+            }
         }
 
         pub async fn sign(
@@ -235,10 +226,7 @@ mod worker_half {
             issuer: &str,
             audience: &str,
         ) -> Result<String, OidcProviderError> {
-            let key = match self.key {
-                OidcKey::Pem(signer) => return signer.sign(subject, issuer, audience, &[]),
-                OidcKey::Kms(key) => key,
-            };
+            let key = self.key;
             let cache_key = format!("{audience}\u{1f}{subject}");
             let now = now();
             if let Some((token, exp)) = TOKENS.lock().unwrap().get(&cache_key) {
@@ -272,10 +260,8 @@ mod worker_half {
         }
 
         async fn kms_call(&self, key: &KmsKey, input: &str) -> Result<String, String> {
-            let binding = self
-                .kms
-                .as_ref()
-                .ok_or_else(|| format!("{KMS_BINDING} binding is not configured"))?;
+            let global = js_sys::global().into();
+            let target = self.kms.as_ref().unwrap_or(&global);
             let body = sign_request(&key.arn, input);
             let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
             for (name, value) in [
@@ -289,14 +275,14 @@ mod worker_half {
             init.set_method("POST");
             init.set_headers(&headers);
             init.set_body(&JsValue::from_str(&body));
-            let request = web_sys::Request::new_with_str_and_init(&key.endpoint(), &init)
+            let request = web_sys::Request::new_with_str_and_init(&key.endpoint, &init)
                 .map_err(|e| format!("{e:?}"))?;
 
-            let fetch: js_sys::Function = js_sys::Reflect::get(binding, &"fetch".into())
+            let fetch: js_sys::Function = js_sys::Reflect::get(target, &"fetch".into())
                 .and_then(|f| f.dyn_into())
-                .map_err(|_| format!("{KMS_BINDING} binding has no fetch"))?;
+                .map_err(|_| "no fetch to reach KMS with".to_string())?;
             let promise: js_sys::Promise = fetch
-                .call1(binding, &request)
+                .call1(target, &request)
                 .and_then(|p| p.dyn_into())
                 .map_err(|e| format!("KMS fetch failed: {e:?}"))?;
             let response: web_sys::Response = JsFuture::from(promise)
@@ -411,16 +397,15 @@ mod worker_half {
     pub(crate) fn with_discovery(
         router: multistore::router::Router,
         issuer: &str,
-        keys: &[&OidcKey],
+        keys: &[(&RsaPublicKey, &str)],
     ) -> multistore::router::Router {
         use multistore_oidc_provider::{discovery, jwks};
         let jwks_uri = format!("{issuer}/.well-known/jwks.json");
-        let keys: Vec<_> = keys.iter().map(|k| (k.public_key(), k.kid())).collect();
         router
             .route(
                 "/.well-known/openid-configuration",
                 StaticJson(discovery::openid_configuration_json(issuer, &jwks_uri)),
             )
-            .route("/.well-known/jwks.json", StaticJson(jwks::jwks_json(&keys)))
+            .route("/.well-known/jwks.json", StaticJson(jwks::jwks_json(keys)))
     }
 }

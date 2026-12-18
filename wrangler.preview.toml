@@ -11,10 +11,20 @@ SOURCE_API_URL = "https://staging.source.coop"
 # AWS IAM trust only issuer https://data.staging.source.coop + kid data-proxy-1
 # and fetch its JWKS from that host (never the pr-*.workers.dev origin). Signing
 # as anything else fails JWKS verification (ERR_JWKS_NO_MATCHING_KEY), so the call
-# falls back to anonymous → 403 on restricted products. Requires the `preview`
-# environment's OIDC_PROVIDER_KEY to be the staging signing key.
+# falls back to anonymous → 403 on restricted products. So previews sign with
+# staging's KMS key, through the preview signer role: each preview is its own
+# Worker with its own ID, so that role trusts any Worker in the account and can
+# sign only with the staging key (infra/).
 OIDC_PROVIDER_ISSUER = "https://data.staging.source.coop"
-OIDC_PROVIDER_KID = "data-proxy-1"
+OIDC_PROVIDER_KID = "data-proxy-2"
+OIDC_PROVIDER_KMS_KEY_ARN = "arn:aws:kms:us-west-2:417712557820:alias/data-proxy-oidc-staging"
+# The key's public half, from the infra deploy's job summary. Until it is set
+# the Worker refuses to start: there is no other signing key.
+OIDC_PROVIDER_KMS_PUBLIC_KEY = "SET_FROM_INFRA_DEPLOY"
+# The PEM key that signed before KMS, served in JWKS (public half only) until
+# relying parties have fetched the KMS key. Remove after the cutover.
+OIDC_PROVIDER_KID_PREVIOUS = "data-proxy-1"
+OIDC_PROVIDER_PREVIOUS_PUBLIC_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA83Fs9JEz1lkOzV9WIhZFKKykbUX8PlXxWrIVfyI8TQIx/UrZYIYpvj1FBZFww4cIJIAPsuX+8cOg6LleN2C3VeNUrIs34Vo3X5igP5qdzhuUU/WMeesMGAdTMEEkque+Mjb2q9Cyf5r6tGMyfu7p4QCg5O4t8fgDVSvUxvWxIhkiYuvDiNOY4A1/7uc9eNBvIgwX871tBGayFygS3SDUsY35q9dC7/1o3GGss6sMU9CsVlpk9UlFy1AfGT3WxBF5krb9nLQMsZ7u1JZOwfoEAkpZfR5u8YLAbY670j+rSe3fhRTQDciLcshc7NKSZ1QvQpsHe1I2YEiU5jFunhbUrQIDAQAB"
 
 # Preview is staging-equivalent (shares staging analytics + log stream), so
 # trust the staging Ory issuer and accept the staging frontend + CLI client_ids.
@@ -53,6 +63,12 @@ persist = true
 [[analytics_engine_datasets]]
 binding = "ANALYTICS"
 dataset = "source_data_proxy_staging"
+
+[[federated_credentials]]
+binding = "OIDC_KMS"
+provider = "aws"
+role_arn = "arn:aws:iam::417712557820:role/data-proxy-oidc-signer-preview"
+region = "us-west-2"
 
 [[services]]
 binding = "PUBLIC_LOG_STREAM"
