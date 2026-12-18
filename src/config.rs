@@ -54,6 +54,14 @@ fn build_config(env: &Env) -> AppConfig {
                         "OIDC_PROVIDER_KMS_PUBLIC_KEY must be set with OIDC_PROVIDER_KMS_KEY_ARN",
                     )
                     .to_string();
+                // Without the binding every assertion would fail per request,
+                // and API calls would quietly go out anonymous: fail here.
+                let has_binding = js_sys::Reflect::get(env.as_ref(), &"OIDC_KMS".into())
+                    .is_ok_and(|b| !b.is_undefined());
+                assert!(
+                    has_binding,
+                    "OIDC_PROVIDER_KMS_KEY_ARN is set but the OIDC_KMS binding is not"
+                );
                 OidcKey::Kms(
                     KmsKey::new(arn.to_string(), kid, &public_key)
                         .expect("invalid OIDC_PROVIDER_KMS_KEY_ARN / OIDC_PROVIDER_KMS_PUBLIC_KEY"),

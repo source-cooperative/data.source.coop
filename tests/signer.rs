@@ -110,3 +110,27 @@ fn the_payload_hash_is_hex_sha256() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
+
+#[test]
+fn the_public_key_parses_as_kms_prints_it_or_as_pem() {
+    let public = RsaPrivateKey::new(&mut rand_core::OsRng, 2048)
+        .unwrap()
+        .to_public_key();
+    let pem = public.to_public_key_pem(LineEnding::LF).unwrap();
+    // `aws kms get-public-key --query PublicKey --output text`: one line.
+    let bare = STANDARD.encode(public.to_public_key_der().unwrap().as_bytes());
+    for (form, text) in [
+        ("pem", pem.clone()),
+        ("bare", bare.clone()),
+        (
+            "unwrapped pem",
+            format!("-----BEGIN PUBLIC KEY-----\n{bare}\n-----END PUBLIC KEY-----\n"),
+        ),
+        ("escaped pem", pem.trim_end().replace('\n', "\\n")),
+    ] {
+        let key =
+            KmsKey::new(ARN.into(), "k".into(), &text).unwrap_or_else(|e| panic!("{form}: {e}"));
+        assert_eq!(key.public_key, public, "{form}");
+    }
+    assert!(KmsKey::new(ARN.into(), "k".into(), "not a key").is_err());
+}

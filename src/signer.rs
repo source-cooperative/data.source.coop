@@ -31,17 +31,30 @@ pub(crate) struct KmsKey {
 
 impl KmsKey {
     /// `arn` is the key's full ARN (its region names the KMS endpoint);
-    /// `public_key_pem` is its SPKI public key as `aws kms get-public-key`
-    /// returns it, PEM-wrapped. The public key is configured rather than
-    /// fetched so JWKS needs no KMS call.
-    pub fn new(arn: String, kid: String, public_key_pem: &str) -> Result<Self, String> {
+    /// `public_key` is its SPKI public key: the one-line base64 DER that
+    /// `aws kms get-public-key` returns, bare or between `BEGIN/END PUBLIC
+    /// KEY` lines, wrapped at any width. The public key is configured rather
+    /// than fetched so JWKS needs no KMS call.
+    pub fn new(arn: String, kid: String, public_key: &str) -> Result<Self, String> {
         let region = match arn.split(':').collect::<Vec<_>>()[..] {
             ["arn", _, "kms", region, _, key] if !region.is_empty() && key.starts_with("key/") => {
                 region.to_string()
             }
             _ => return Err(format!("not a KMS key ARN: {arn}")),
         };
-        let public_key = RsaPublicKey::from_public_key_pem(public_key_pem)
+        // Strict PEM parsing wants 64-column lines, which KMS's one-line
+        // output is not: drop the armour and whitespace and read the DER. A
+        // var set on one line may carry its breaks as a literal `\n`.
+        let base64: String = public_key
+            .replace("\\n", "\n")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("-----"))
+            .flat_map(|line| line.split_whitespace())
+            .collect();
+        let der = STANDARD
+            .decode(base64)
+            .map_err(|e| format!("bad KMS public key: not base64: {e}"))?;
+        let public_key = RsaPublicKey::from_public_key_der(&der)
             .map_err(|e| format!("bad KMS public key: {e}"))?;
         Ok(Self {
             arn,
@@ -233,10 +246,7 @@ mod worker_half {
                     return Ok(token.clone());
                 }
             }
-            let jti: String = crate::random::<16>()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let jti = URL_SAFE_NO_PAD.encode(crate::random::<16>());
             let input = signing_input(&key.kid, subject, issuer, audience, now, &jti);
             let token = self
                 .kms_sign(key, &input)
@@ -248,7 +258,20 @@ mod worker_half {
             Ok(token)
         }
 
+        /// `kms_call`, bounded like the STS call (`STS_REQUEST_TIMEOUT`): a
+        /// hung KMS would otherwise stall every API cache miss and every
+        /// federation refresh until the edge kills the request.
         async fn kms_sign(&self, key: &KmsKey, input: &str) -> Result<String, String> {
+            use futures_util::future::{select, Either};
+            let call = std::pin::pin!(self.kms_call(key, input));
+            let timeout = std::pin::pin!(worker::Delay::from(crate::STS_REQUEST_TIMEOUT));
+            match select(call, timeout).await {
+                Either::Left((result, _)) => result,
+                Either::Right(_) => Err("KMS Sign timed out".to_string()),
+            }
+        }
+
+        async fn kms_call(&self, key: &KmsKey, input: &str) -> Result<String, String> {
             let binding = self
                 .kms
                 .as_ref()

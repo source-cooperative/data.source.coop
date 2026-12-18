@@ -50,8 +50,9 @@ STS_MAX_SESSION_DURATION_SECS = "43200"
 # Optional vars to sign with an AWS KMS key instead of OIDC_PROVIDER_KEY (the
 # private key then never leaves KMS). Both are needed, plus the binding below:
 #   OIDC_PROVIDER_KMS_KEY_ARN    - ARN of an RSA_2048 SIGN_VERIFY key
-#   OIDC_PROVIDER_KMS_PUBLIC_KEY - its public key, PEM (`aws kms get-public-key`,
-#                                  base64 wrapped in BEGIN/END PUBLIC KEY)
+#   OIDC_PROVIDER_KMS_PUBLIC_KEY - its public key: the base64 that `aws kms
+#                                  get-public-key --query PublicKey --output text`
+#                                  prints, bare or as PEM
 # Give it a new OIDC_PROVIDER_KID and keep the PEM key as *_PREVIOUS until
 # relying parties have fetched the new JWKS. The Worker reaches KMS through a
 # federated-credentials binding (no AWS secret), whose role needs only
