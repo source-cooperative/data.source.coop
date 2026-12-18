@@ -76,10 +76,13 @@ head_sampling_rate = 1
 invocation_logs = false
 persist = true
 
-# ~6 automatic spans per request; at 1% that is still ~330k traced requests/day.
+# ~6 automatic spans per request (~1.6 KB each). Traffic is bursty: ~55M
+# requests/day at baseline (2026-12-01 to 13), up to 214M on surge days. At
+# 0.5% the baseline traces ~275k requests/day, near the ~330k ADR-015 sized;
+# surge days cost more only while they last.
 [observability.traces]
 enabled = true
-head_sampling_rate = 0.01
+head_sampling_rate = 0.005
 persist = true
 
 [[analytics_engine_datasets]]
