@@ -1,0 +1,15 @@
+{
+  "name": "data-proxy-infra",
+  "private": true,
+  "description": "AWS resources the data proxy signs its OIDC assertions with (ADR-006)",
+  "scripts": {
+    "synth": "cdk synth",
+    "deploy": "cdk deploy --require-approval never"
+  },
+  "devDependencies": {
+    "aws-cdk": "^2.1151.0",
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.4.2",
+    "tsx": "^4.20.0"
+  }
+}

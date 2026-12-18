@@ -1,0 +1,81 @@
+name: Infra
+
+# The AWS resources the proxy signs its OIDC assertions with: a KMS key per
+# environment, the IAM OIDC provider for Cloudflare's federated issuer, and
+# the signer roles (infra/app.ts, ADR-006). A pull request synthesizes the
+# stack; main deploys it.
+on:
+  pull_request:
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  push:
+    branches: [main]
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: infra
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: infra
+
+jobs:
+  synth:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      # No AWS credentials: the account is only a placeholder for the synth.
+      - run: npx cdk synth -q
+        env:
+          CDK_DEFAULT_ACCOUNT: "000000000000"
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Holds AWS_ROLE_ARN: a role in the AWS account that trusts this
+    # repository's GitHub OIDC tokens for this environment and can deploy the
+    # stack (CDK bootstrap roles).
+    environment: Infra
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: us-west-2
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+      - run: npm ci
+      - run: npx cdk deploy --require-approval never
+      # The Worker config needs each key's public half
+      # (OIDC_PROVIDER_KMS_PUBLIC_KEY), which CloudFormation cannot output.
+      - name: Publish the public keys
+        run: |
+          {
+            echo "## OIDC signing keys"
+            echo
+            echo "Set each as \`OIDC_PROVIDER_KMS_PUBLIC_KEY\` for its environment in wrangler.toml / wrangler.preview.toml."
+            for key in $(jq -r '.context.keys[]' cdk.json); do
+              echo
+              echo "**$key** (\`alias/data-proxy-oidc-$key\`)"
+              echo
+              echo '```'
+              aws kms get-public-key --key-id "alias/data-proxy-oidc-$key" --query PublicKey --output text
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

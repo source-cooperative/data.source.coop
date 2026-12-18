@@ -1,0 +1,12 @@
+{
+  "app": "npx tsx app.ts",
+  "context": {
+    "cloudflareAccountId": "1335bb5b87a1c2e1de2ca03408c23b71",
+    "keys": ["production", "staging"],
+    "signers": {
+      "production": { "key": "production", "subject": "worker:23d3a6f0d3c541d28075584865e131d2" },
+      "staging": { "key": "staging", "subject": "worker:ceda2527f3624de5913198f3af6959e4" },
+      "preview": { "key": "staging", "subject": "worker:*" }
+    }
+  }
+}
