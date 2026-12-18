@@ -2,7 +2,7 @@
 authors = ["Anthony Lukach <anthonylukach@gmail.com>"]
 edition = "2021"
 name = "source-data-proxy"
-version = "2.5.5"
+version = "2.5.6"
 
 [lib]
 crate-type = ["cdylib"]
@@ -45,6 +45,10 @@ path = "tests/keys.rs"
 [[test]]
 name = "trace"
 path = "tests/trace.rs"
+
+[[test]]
+name = "location_batch"
+path = "tests/location_batch.rs"
 
 [dependencies]
 # Multistore
