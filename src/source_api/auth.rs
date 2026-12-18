@@ -1,5 +1,5 @@
+use crate::signer::Signer;
 use crate::trace::TraceContext;
-use multistore_oidc_provider::jwt::JwtSigner;
 
 /// The subject the proxy signs with when it calls the API as itself rather
 /// than on behalf of an account (ADR-013, amending ADR-005). Only the API-key
@@ -32,14 +32,14 @@ impl<'a> From<Option<&'a str>> for ApiCaller<'a> {
 /// request's trace context too (ADR-016).
 #[derive(Clone)]
 pub(crate) struct ApiAuth {
-    signer: JwtSigner,
+    signer: Signer,
     issuer: String,
     audience: String,
     trace: TraceContext,
 }
 
 impl ApiAuth {
-    pub fn new(signer: JwtSigner, issuer: String, audience: String, trace: TraceContext) -> Self {
+    pub fn new(signer: Signer, issuer: String, audience: String, trace: TraceContext) -> Self {
         Self {
             signer,
             issuer,
@@ -58,37 +58,40 @@ impl ApiAuth {
     ///
     /// Returns `None` if signing fails, or if `subject` is the proxy's own
     /// sentinel — that is `authorization_header_as_self`'s to sign, never a
-    /// caller's to claim. The signing key is parsed and validated once at
-    /// startup (`JwtSigner::from_pem`, which panics on a bad key), so a
-    /// runtime signing failure is very unlikely. When it does happen the
-    /// error is logged and the caller falls through to an unauthenticated
-    /// request, which the API surfaces as `AccessDenied` (403) rather than a
-    /// 500.
-    pub fn authorization_header(&self, subject: &str) -> Option<String> {
+    /// caller's to claim. A PEM key is validated at startup, so signing with
+    /// it rarely fails; a KMS key can fail at call time (KMS unreachable,
+    /// access denied). Either way the error is logged and the caller falls
+    /// through to an unauthenticated request, which the API surfaces as
+    /// `AccessDenied` (403) rather than a 500.
+    pub async fn authorization_header(&self, subject: &str) -> Option<String> {
         if subject == PROXY_SELF_SUBJECT {
             tracing::error!("refusing to sign an on-behalf-of assertion as the proxy itself");
             return None;
         }
-        self.sign(subject)
+        self.sign(subject).await
     }
 
     /// The `Authorization` header value for a request the proxy makes as
     /// itself. See `PROXY_SELF_SUBJECT`.
-    pub fn authorization_header_as_self(&self) -> Option<String> {
-        self.sign(PROXY_SELF_SUBJECT)
+    pub async fn authorization_header_as_self(&self) -> Option<String> {
+        self.sign(PROXY_SELF_SUBJECT).await
     }
 
     /// The header for `caller`, or `None` when the request goes out anonymous.
-    pub fn authorization_header_for(&self, caller: ApiCaller<'_>) -> Option<String> {
+    pub async fn authorization_header_for(&self, caller: ApiCaller<'_>) -> Option<String> {
         match caller {
             ApiCaller::Anonymous => None,
-            ApiCaller::Account(subject) => self.authorization_header(subject),
-            ApiCaller::Proxy => self.authorization_header_as_self(),
+            ApiCaller::Account(subject) => self.authorization_header(subject).await,
+            ApiCaller::Proxy => self.authorization_header_as_self().await,
         }
     }
 
-    fn sign(&self, subject: &str) -> Option<String> {
-        match self.signer.sign(subject, &self.issuer, &self.audience, &[]) {
+    async fn sign(&self, subject: &str) -> Option<String> {
+        match self
+            .signer
+            .sign(subject, &self.issuer, &self.audience)
+            .await
+        {
             Ok(token) => Some(format!("Bearer {}", token)),
             Err(e) => {
                 tracing::error!("failed to sign API auth JWT: {}", e);

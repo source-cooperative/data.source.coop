@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::signer::{KmsKey, OidcKey};
 use multistore_oidc_provider::jwt::JwtSigner;
 use multistore_sts::sealed_token::TokenKey;
 use worker::Env;
@@ -27,10 +28,6 @@ fn build_config(env: &Env) -> AppConfig {
         .map(|v| v.to_string())
         .expect("SOURCE_API_URL must be set");
     let oidc = {
-        let pem = env
-            .secret("OIDC_PROVIDER_KEY")
-            .expect("OIDC_PROVIDER_KEY must be set")
-            .to_string();
         let kid = env
             .var("OIDC_PROVIDER_KID")
             .expect("OIDC_PROVIDER_KID must be set")
@@ -40,11 +37,42 @@ fn build_config(env: &Env) -> AppConfig {
             .expect("OIDC_PROVIDER_ISSUER must be set")
             .to_string();
 
-        let signer = JwtSigner::from_pem(&pem, kid, 60)
-            .expect("failed to create JwtSigner from OIDC_PROVIDER_KEY");
+        // The active key: in KMS when `OIDC_PROVIDER_KMS_KEY_ARN` is set
+        // (signing through the `OIDC_KMS` binding), otherwise the PEM secret.
+        let key = match env.var("OIDC_PROVIDER_KMS_KEY_ARN") {
+            Ok(arn) => {
+                if env.secret("OIDC_PROVIDER_KEY").is_ok() {
+                    tracing::warn!(
+                        "OIDC_PROVIDER_KEY is set but unused: signing with \
+                         OIDC_PROVIDER_KMS_KEY_ARN; delete the secret, or move it to \
+                         OIDC_PROVIDER_KEY_PREVIOUS while relying parties pick up the new kid"
+                    );
+                }
+                let public_key = env
+                    .var("OIDC_PROVIDER_KMS_PUBLIC_KEY")
+                    .expect(
+                        "OIDC_PROVIDER_KMS_PUBLIC_KEY must be set with OIDC_PROVIDER_KMS_KEY_ARN",
+                    )
+                    .to_string();
+                OidcKey::Kms(
+                    KmsKey::new(arn.to_string(), kid, &public_key)
+                        .expect("invalid OIDC_PROVIDER_KMS_KEY_ARN / OIDC_PROVIDER_KMS_PUBLIC_KEY"),
+                )
+            }
+            Err(_) => {
+                let pem = env
+                    .secret("OIDC_PROVIDER_KEY")
+                    .expect("OIDC_PROVIDER_KEY must be set")
+                    .to_string();
+                OidcKey::Pem(
+                    JwtSigner::from_pem(&pem, kid, 60)
+                        .expect("failed to create JwtSigner from OIDC_PROVIDER_KEY"),
+                )
+            }
+        };
 
         // Optional previous key for rotation
-        let previous_signer = env
+        let previous_key = env
             .secret("OIDC_PROVIDER_KEY_PREVIOUS")
             .ok()
             .and_then(|prev_pem| {
@@ -60,7 +88,7 @@ fn build_config(env: &Env) -> AppConfig {
                     }
                 };
                 match JwtSigner::from_pem(&prev_pem.to_string(), prev_kid, 60) {
-                    Ok(s) => Some(s),
+                    Ok(s) => Some(OidcKey::Pem(s)),
                     Err(e) => {
                         tracing::warn!("failed to load previous OIDC key: {}", e);
                         None
@@ -69,9 +97,9 @@ fn build_config(env: &Env) -> AppConfig {
             });
 
         OidcConfig {
-            signer,
+            key,
             issuer,
-            previous_signer,
+            previous_key,
         }
     };
 
@@ -226,7 +254,7 @@ pub struct AppConfig {
 
 pub struct OidcConfig {
     pub issuer: String,
-    pub signer: JwtSigner,
+    pub key: OidcKey,
     /// Previous key for rotation — served in JWKS but not used for signing.
-    pub previous_signer: Option<JwtSigner>,
+    pub previous_key: Option<OidcKey>,
 }

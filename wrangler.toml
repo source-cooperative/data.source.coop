@@ -39,13 +39,29 @@ STS_MAX_SESSION_DURATION_SECS = "43200"
 
 # Required secrets (managed as GitHub environment secrets; CI re-uploads them
 # via `wrangler secret bulk` on every deploy — see .github/workflows/deploy.yml):
-#   OIDC_PROVIDER_KEY          - PEM-encoded PKCS#8 RSA private key (active)
+#   OIDC_PROVIDER_KEY          - PEM-encoded PKCS#8 RSA private key (active;
+#                                not needed when signing with KMS, below)
 #   SESSION_TOKEN_KEY          - base64-encoded 32-byte AES key for sealing STS credentials
 #   OIDC_PROVIDER_KEY_PREVIOUS - PEM-encoded previous key (optional, for rotation)
 #   IP_HASH_SALT               - salt for hashing client IPs in analytics
 #                                (optional; unset = unsalted, brute-forceable)
 # Optional vars for key rotation:
 #   OIDC_PROVIDER_KID_PREVIOUS - Key ID for previous key
+# Optional vars to sign with an AWS KMS key instead of OIDC_PROVIDER_KEY (the
+# private key then never leaves KMS). Both are needed, plus the binding below:
+#   OIDC_PROVIDER_KMS_KEY_ARN    - ARN of an RSA_2048 SIGN_VERIFY key
+#   OIDC_PROVIDER_KMS_PUBLIC_KEY - its public key, PEM (`aws kms get-public-key`,
+#                                  base64 wrapped in BEGIN/END PUBLIC KEY)
+# Give it a new OIDC_PROVIDER_KID and keep the PEM key as *_PREVIOUS until
+# relying parties have fetched the new JWKS. The Worker reaches KMS through a
+# federated-credentials binding (no AWS secret), whose role needs only
+# kms:Sign on that key and must trust
+# oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated with sub worker:<WORKER_ID>:
+#   [[federated_credentials]]
+#   binding = "OIDC_KMS"
+#   provider = "aws"
+#   role_arn = "arn:aws:iam::<ACCOUNT>:role/data-proxy-oidc-signer"
+#   region = "us-west-2"
 # Recommended vars:
 # Required vars (to enable /.sts token exchange):
 #   AUTH_AUDIENCE - comma-separated OAuth client_id(s) that /.sts subject tokens

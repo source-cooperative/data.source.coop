@@ -377,7 +377,7 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
         .map_err(|e| ProxyError::Internal(format!("headers build failed: {:?}", e)))?;
     // Only authenticate to the API when we have an identified caller.
     // Anonymous proxy requests hit the API without credentials.
-    if let Some(auth_value) = api_auth.authorization_header_for(caller) {
+    if let Some(auth_value) = api_auth.authorization_header_for(caller).await {
         req_headers
             .set("Authorization", &auth_value)
             .map_err(|e| ProxyError::Internal(format!("header set failed: {:?}", e)))?;

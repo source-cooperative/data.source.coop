@@ -47,6 +47,10 @@ name = "trace"
 path = "tests/trace.rs"
 
 [[test]]
+name = "signer"
+path = "tests/signer.rs"
+
+[[test]]
 name = "location_batch"
 path = "tests/location_batch.rs"
 
@@ -71,6 +75,9 @@ sha2 = "0.10"
 
 # Reading a platform IdP's token before verifying it (issuer, key id)
 base64 = "0.22"
+
+# The KMS signing key's public half, for JWKS (the version multistore uses)
+rsa = { version = "0.9", features = ["pem"] }
 
 # Tracing
 tracing = "0.1"
@@ -98,6 +105,8 @@ futures-util = { version = "0.3", default-features = false }
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+# Awaiting the `OIDC_KMS` binding's fetch; already in the tree via worker.
+wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
   "Headers",
   "ReadableStream",
@@ -116,5 +125,9 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # entry supplies `full`. Drop it once worker-macros enables the feature itself
 # (check on each worker bump; remove and run `cargo check --target
 # wasm32-unknown-unknown`).
+[dev-dependencies]
+# Generating a throwaway RSA key in tests/signer.rs.
+rand_core = { version = "0.6", features = ["getrandom"] }
+
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
