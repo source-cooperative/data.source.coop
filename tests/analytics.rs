@@ -125,7 +125,7 @@ fn strip_range_unit_drops_bytes_prefix() {
 fn access_key_id_from_authorization_header() {
     let auth = "AWS4-HMAC-SHA256 Credential=STSPRXYABC123/20261116/us-east-1/s3/aws4_request, \
                 SignedHeaders=host;x-amz-date, Signature=deadbeef";
-    assert_eq!(access_key_id(auth), "STSPRXYABC123");
+    assert_eq!(access_key_id(auth, None), "STSPRXYABC123");
 }
 
 /// The `Authorization` header is not signed, so text a client adds to it must
@@ -136,11 +136,31 @@ fn access_key_id_ignores_credential_text_outside_the_credential_part() {
     let auth = "AWS4-HMAC-SHA256 X=Credential=OTHERKEY, \
                 Credential=STSPRXYABC123/20261116/us-east-1/s3/aws4_request, \
                 SignedHeaders=host;x-amz-date, Signature=deadbeef";
-    assert_eq!(access_key_id(auth), "STSPRXYABC123");
+    assert_eq!(access_key_id(auth, None), "STSPRXYABC123");
 }
 
 #[test]
 fn access_key_id_empty_when_unsigned_or_malformed() {
-    assert_eq!(access_key_id(""), "");
-    assert_eq!(access_key_id("Bearer abc"), "");
+    assert_eq!(access_key_id("", None), "");
+    assert_eq!(access_key_id("Bearer abc", None), "");
+}
+
+const PRESIGNED: &str = "X-Amz-Algorithm=AWS4-HMAC-SHA256\
+    &X-Amz-Credential=STSPRXYQRY456%2F20261116%2Fus-east-1%2Fs3%2Faws4_request\
+    &X-Amz-Date=20261116T000000Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host\
+    &X-Amz-Signature=deadbeef";
+
+#[test]
+fn access_key_id_from_a_presigned_query() {
+    assert_eq!(access_key_id("", Some(PRESIGNED)), "STSPRXYQRY456");
+    assert_eq!(access_key_id("", Some("list-type=2")), "");
+}
+
+/// Multistore verifies the header when there is one and ignores the query, so
+/// the recorded key must come from the header too.
+#[test]
+fn access_key_id_prefers_the_header_as_multistore_does() {
+    let auth = "AWS4-HMAC-SHA256 Credential=STSPRXYABC123/20261116/us-east-1/s3/aws4_request, \
+                SignedHeaders=host;x-amz-date, Signature=deadbeef";
+    assert_eq!(access_key_id(auth, Some(PRESIGNED)), "STSPRXYABC123");
 }
