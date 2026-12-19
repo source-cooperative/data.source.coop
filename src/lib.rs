@@ -515,6 +515,7 @@ async fn handle(
         log_analytics(
             &env,
             &parts.headers,
+            parts.query.as_deref(),
             &response,
             &parts.method,
             account,
