@@ -129,16 +129,21 @@ pub fn hash_ip(ip: &str, salt: &str) -> String {
         .collect()
 }
 
-/// The access key ID a SigV4 `Authorization` header was signed with, parsed by
-/// the same function multistore verified the signature with. The header itself
-/// is not signed, so any other reading of it could disagree with the key the
-/// signature was checked against. Empty when the header does not parse.
-///
-/// A presigned URL never reaches here: multistore authenticates only the
-/// `Authorization` header, so a presigned request has no principal.
-pub fn access_key_id(authorization: &str) -> String {
-    multistore::auth::parse_sigv4_auth(authorization)
-        .map(|sig| sig.access_key_id)
+/// The access key ID a request was signed with, parsed by the same functions
+/// multistore verified the signature with, in the same order: the
+/// `Authorization` header when there is one, else a presigned URL's
+/// `X-Amz-Credential`. Neither is itself signed, so any other reading could
+/// disagree with the key the signature was checked against. Empty when the
+/// material does not parse.
+pub fn access_key_id(authorization: &str, query: Option<&str>) -> String {
+    if !authorization.is_empty() {
+        return multistore::auth::parse_sigv4_auth(authorization)
+            .map(|sig| sig.access_key_id)
+            .unwrap_or_default();
+    }
+    query
+        .and_then(|q| multistore::auth::parse_sigv4_presigned(q).ok())
+        .map(|p| p.auth.access_key_id)
         .unwrap_or_default()
 }
 
@@ -169,6 +174,7 @@ fn truncate_to_byte_limit(s: &str, max_bytes: usize) -> &str {
 pub(crate) fn log_analytics(
     env: &Env,
     headers: &http::HeaderMap,
+    query: Option<&str>,
     response: &web_sys::Response,
     method: &http::Method,
     account: Option<&str>,
@@ -197,7 +203,7 @@ pub(crate) fn log_analytics(
     // Only once the principal is known: before that, the header is just what
     // the client sent, verified by nothing.
     let signing_key = principal
-        .map(|_| access_key_id(header_str(headers, "authorization")))
+        .map(|_| access_key_id(header_str(headers, "authorization"), query))
         .unwrap_or_default();
 
     log_request(
