@@ -146,6 +146,10 @@ A token from a platform issuer in `PLATFORM_ISSUERS`, such as GitHub Actions, sa
 
 `aws-actions/configure-aws-credentials` works: after the exchange it checks the credentials it exports with `GetCallerIdentity`, which the proxy answers at `/.sts` (and `/.sts/`, where its SDK sends it). The response's `Arn` and `UserId` name the Role and the account; `Account` is multistore's fixed synthetic id. A workflow can instead save its token to a file and let an AWS SDK exchange it, with `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN`, `AWS_ENDPOINT_URL_STS=<proxy>/.sts`, `AWS_ENDPOINT_URL_S3=<proxy>` and `AWS_REGION`.
 
+### Presigned URLs
+
+Credentials from `/.sts` can presign a URL against the proxy (`aws s3 presign s3://<account>/<product>/<key> --endpoint-url <proxy>`, or any SDK's presigner with path-style addressing and SigV4). The URL carries its signature and session token in the query string, so a browser can fetch it with no `Authorization` header. The proxy verifies it like a header-signed request, as the credentials' principal, and serves the bytes itself, so analytics and the location broadcast still see the read. A URL is refused once `X-Amz-Date + X-Amz-Expires` has passed (at most 7 days, and never beyond the session token's own expiry), and when any signed part of it has been changed.
+
 ### Secrets
 
 **GitHub environment secrets are the source of truth.** The deploy workflow
