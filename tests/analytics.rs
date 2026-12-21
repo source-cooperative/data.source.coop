@@ -15,6 +15,7 @@ fn event<'a>() -> RequestEvent<'a> {
         range: "0-1023", // already stripped of the "bytes=" unit prefix
         country: "US",
         content_type: "application/octet-stream",
+        cache_status: "HIT",
         bytes_sent: 1024.0,
         status_code: 200.0,
         duration_ms: 42.5,
@@ -43,6 +44,7 @@ fn blobs_in_schema_order() {
             "deadbeef",                 // blob8: client_ip_hash
             "0-1023",                   // blob9: range (bytes= prefix stripped)
             "",                         // blob10: access_key_id (anonymous)
+            "HIT",                      // blob11: cache_status
         ]
     );
 }

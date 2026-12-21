@@ -118,3 +118,13 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # wasm32-unknown-unknown`).
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
+
+# TEMPORARY: multistore's edge chunk cache (developmentseed/multistore#172),
+# unreleased. Before merge: release multistore, bump multistore* to that
+# version, and remove this block.
+[patch.crates-io]
+multistore = { git = "https://github.com/developmentseed/multistore", branch = "feat/edge-chunk-cache" }
+multistore-cf-workers = { git = "https://github.com/developmentseed/multistore", branch = "feat/edge-chunk-cache" }
+multistore-oidc-provider = { git = "https://github.com/developmentseed/multistore", branch = "feat/edge-chunk-cache" }
+multistore-path-mapping = { git = "https://github.com/developmentseed/multistore", branch = "feat/edge-chunk-cache" }
+multistore-sts = { git = "https://github.com/developmentseed/multistore", branch = "feat/edge-chunk-cache" }

@@ -9,14 +9,18 @@ use std::collections::HashMap;
 use crate::backend_auth::BackendAuth;
 
 /// Product visibility, mirroring `ProductVisibility` in the source.coop data
-/// model. Replaced the legacy `data_mode` field in source.coop#284. Only
-/// `Public` is acted on; every other value (`unlisted`, `restricted`, missing,
-/// or unrecognized) deserializes to `Unknown` and is treated as non-public, so
-/// we fail closed.
+/// model. Replaced the legacy `data_mode` field in source.coop#284. `Public`
+/// and `Unlisted` are acted on; every other value (`restricted`, missing, or
+/// unrecognized) deserializes to `Unknown` and is treated as non-public, so we
+/// fail closed.
 #[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
     Public,
+    /// Readable by anyone with the link, but not listed. Its bytes are as open
+    /// as a public product's, so they share the edge chunk cache (#188); it is
+    /// still `private` to downstream caches (see `is_public`).
+    Unlisted,
     #[default]
     #[serde(other)]
     Unknown,
@@ -35,6 +39,14 @@ pub struct SourceProduct {
 impl SourceProduct {
     pub fn is_public(&self) -> bool {
         !self.disabled && self.visibility == Visibility::Public
+    }
+
+    /// Whether the product's object bytes may be kept in the edge chunk cache
+    /// (#188): public and unlisted products, whose bytes any caller may read.
+    /// Authorization still runs on every request; this only lets an allowed
+    /// ranged read be answered from the cache instead of the backend.
+    pub fn is_edge_cacheable(&self) -> bool {
+        !self.disabled && matches!(self.visibility, Visibility::Public | Visibility::Unlisted)
     }
 }
 

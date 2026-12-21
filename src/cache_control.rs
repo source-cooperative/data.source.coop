@@ -5,8 +5,9 @@
 //!
 //! Without a freshness policy, RFC 9111 §4.2.2 lets caches invent one from
 //! `Last-Modified`, which served pre-publish STAC metadata to browsers (#225).
-//! This sets what downstream caches see; it does not make ranged reads
-//! edge-cacheable (#188).
+//! This sets what downstream caches see. Edge caching of ranged reads (#188)
+//! is separate: multistore's chunk cache, enabled per product through
+//! `BucketConfig::cacheable` (see `SourceProduct::is_edge_cacheable`).
 
 /// `Cache-Control` for `/.sts`. Its 200 body is temporary AWS credentials, and a
 /// `GET` with the parameters in the query string is a valid STS call, so the

@@ -29,6 +29,10 @@ pub struct RequestEvent<'a> {
     pub range: &'a str,
     pub country: &'a str,
     pub content_type: &'a str,
+    /// How the edge chunk cache served the read (`HIT`, `PARTIAL`, `MISS`,
+    /// `BYPASS`; see `multistore::chunk_cache::CacheStatus`), empty when the
+    /// product is not edge-cacheable (#188).
+    pub cache_status: &'a str,
     pub bytes_sent: f64,
     pub status_code: f64,
     pub duration_ms: f64,
@@ -40,7 +44,7 @@ impl RequestEvent<'_> {
         format!("{}/{}", self.account_id, self.product_id)
     }
 
-    /// Blob columns in Analytics Engine schema order (blob1..blob10).
+    /// Blob columns in Analytics Engine schema order (blob1..blob11).
     ///
     ///   blob1: account_id
     ///   blob2: product_id
@@ -52,7 +56,8 @@ impl RequestEvent<'_> {
     ///   blob8: client_ip_hash (HMAC-SHA256; empty when IP is unknown)
     ///   blob9: range (Range header, "bytes=" prefix stripped, empty if absent)
     ///   blob10: access_key_id (empty for anonymous requests)
-    pub fn blobs(&self) -> [&str; 10] {
+    ///   blob11: cache_status (edge chunk cache; empty when not cacheable)
+    pub fn blobs(&self) -> [&str; 11] {
         [
             self.account_id,
             self.product_id,
@@ -65,6 +70,7 @@ impl RequestEvent<'_> {
             self.client_ip_hash,
             self.range,
             self.access_key_id,
+            self.cache_status,
         ]
     }
 
@@ -184,6 +190,12 @@ pub(crate) fn log_analytics(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let cache_status = response
+        .headers()
+        .get(multistore::chunk_cache::CACHE_STATUS_HEADER)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let bytes_sent: f64 = response
         .headers()
         .get("content-length")
@@ -213,6 +225,7 @@ pub(crate) fn log_analytics(
             range,
             country: header_str(headers, "cf-ipcountry"),
             content_type: &content_type,
+            cache_status: &cache_status,
             bytes_sent,
             status_code: response.status() as f64,
             duration_ms,
