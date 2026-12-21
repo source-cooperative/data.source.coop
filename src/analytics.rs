@@ -32,6 +32,11 @@ pub struct RequestEvent<'a> {
     pub bytes_sent: f64,
     pub status_code: f64,
     pub duration_ms: f64,
+    /// Where a 5xx came from: `upstream`, `proxy` or `cloudflare` (see
+    /// `error_origin`). Empty below 500.
+    pub error_origin: &'a str,
+    /// The 5xx's class, e.g. `s3_slowdown`. Empty below 500.
+    pub error_class: &'a str,
 }
 
 impl RequestEvent<'_> {
@@ -40,7 +45,8 @@ impl RequestEvent<'_> {
         format!("{}/{}", self.account_id, self.product_id)
     }
 
-    /// Blob columns in Analytics Engine schema order (blob1..blob10).
+    /// Blob columns in Analytics Engine schema order (blob1..blob12). New
+    /// columns are appended, never inserted, so older rows keep their meaning.
     ///
     ///   blob1: account_id
     ///   blob2: product_id
@@ -52,7 +58,9 @@ impl RequestEvent<'_> {
     ///   blob8: client_ip_hash (HMAC-SHA256; empty when IP is unknown)
     ///   blob9: range (Range header, "bytes=" prefix stripped, empty if absent)
     ///   blob10: access_key_id (empty for anonymous requests)
-    pub fn blobs(&self) -> [&str; 10] {
+    ///   blob11: error_origin (5xx only: upstream, proxy or cloudflare)
+    ///   blob12: error_class (5xx only, e.g. s3_slowdown)
+    pub fn blobs(&self) -> [&str; 12] {
         [
             self.account_id,
             self.product_id,
@@ -65,6 +73,8 @@ impl RequestEvent<'_> {
             self.client_ip_hash,
             self.range,
             self.access_key_id,
+            self.error_origin,
+            self.error_class,
         ]
     }
 
@@ -177,6 +187,7 @@ pub(crate) fn log_analytics(
     duration_ms: f64,
     ip_hash_salt: &str,
     principal: Option<&str>,
+    error_origin: Option<&crate::error_origin::ErrorOrigin>,
 ) {
     let content_type = response
         .headers()
@@ -216,6 +227,8 @@ pub(crate) fn log_analytics(
             bytes_sent,
             status_code: response.status() as f64,
             duration_ms,
+            error_origin: error_origin.map_or("", |e| e.origin.as_str()),
+            error_class: error_origin.map_or("", |e| e.class),
         },
     );
 }

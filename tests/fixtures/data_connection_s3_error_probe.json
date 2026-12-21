@@ -1,0 +1,11 @@
+{
+  "data_connection_id": "ci-s3-error-probe",
+  "read_only": true,
+  "details": {
+    "provider": "s3",
+    "bucket": "s3-error-probe-backing-bucket",
+    "region": "us-east-1",
+    "base_prefix": "",
+    "endpoint": "http://localhost:9000"
+  }
+}

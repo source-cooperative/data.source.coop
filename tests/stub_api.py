@@ -114,6 +114,34 @@ PRODUCT_LIST_PAGES = {
     },
 }
 
+# ── S3 error probe ─────────────────────────────────────────────────
+# A product whose connection points back at this stub as its S3 endpoint.
+# Every read of an object under it answers S3's 503 SlowDown, with an
+# x-amz-request-id and a <BucketName> naming the backing bucket. The proxy
+# must keep the status and <Code>, say where the error came from, and never
+# relay the backing bucket's name. See test_error_origin.py.
+S3_ERROR_PRODUCT = "s3-error-probe"
+S3_ERROR_CONNECTION = "ci-s3-error-probe"
+S3_ERROR_PRODUCT_JSON = _fixture("product_s3_error_probe")
+S3_ERROR_CONNECTION_JSON = _fixture("data_connection_s3_error_probe")
+S3_ERROR_BUCKET = S3_ERROR_CONNECTION_JSON["details"]["bucket"]
+S3_ERROR_REQUEST_ID = "STUBERRORPROBE01"
+S3_ERROR_BODY = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SlowDown</Code>'
+    "<Message>Please reduce your request rate.</Message>"
+    f"<BucketName>{S3_ERROR_BUCKET}</BucketName>"
+    f"<RequestId>{S3_ERROR_REQUEST_ID}</RequestId><HostId>stub-host-id=</HostId></Error>"
+).encode()
+ROUTES.update(
+    {
+        f"/api/v1/products/{WRITE_ACCOUNT}/{S3_ERROR_PRODUCT}": S3_ERROR_PRODUCT_JSON,
+        f"/api/v1/data-connections/{S3_ERROR_CONNECTION}": S3_ERROR_CONNECTION_JSON,
+    }
+)
+assert S3_ERROR_PRODUCT_JSON["product_id"] == S3_ERROR_PRODUCT
+assert S3_ERROR_CONNECTION in S3_ERROR_PRODUCT_JSON["metadata"]["mirrors"]
+assert S3_ERROR_CONNECTION_JSON["details"]["endpoint"] == f"http://localhost:{PORT}"
+
 # Import-time drift guards: routes are keyed on the constants above, bodies
 # carry fixture literals. A mismatch must crash the stub at startup (CI's
 # readiness curl then fails loudly) instead of surfacing as a mystery
@@ -256,8 +284,26 @@ class Handler(BaseHTTPRequestHandler):
             )
         self._send(200, json.dumps({"trusted": True}).encode())
 
+    def do_HEAD(self):
+        if self.path.startswith(f"/{S3_ERROR_BUCKET}/"):
+            return self._s3_slowdown(send_body=False)
+        self._send(404, b"")
+
+    def _s3_slowdown(self, send_body):
+        self.send_response(503)
+        self.send_header("content-type", "application/xml")
+        self.send_header("content-length", str(len(S3_ERROR_BODY)))
+        self.send_header("x-amz-request-id", S3_ERROR_REQUEST_ID)
+        self.send_header("x-amz-id-2", "stub-host-id=")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(S3_ERROR_BODY)
+
     def do_GET(self):
         path = self.path.split("?")[0]
+        # The S3 error probe's fake S3 (see above).
+        if path.startswith(f"/{S3_ERROR_BUCKET}/"):
+            return self._s3_slowdown(send_body=True)
         # Test-only: how many times each key's standing was asked for.
         if path == "/_stub/key-exchange-counts":
             return self._send(200, json.dumps(KEY_EXCHANGE_COUNTS).encode())
