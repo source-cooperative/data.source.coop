@@ -118,3 +118,13 @@ worker-macros = { version = "=0.7.5", features = ["http"] }
 # wasm32-unknown-unknown`).
 [build-dependencies]
 syn = { version = "2", features = ["full"] }
+
+# ponytail: pinned to multistore main for presigned-URL verification
+# (developmentseed/multistore#125). Drop this block and bump the requirements
+# above to 0.9.0 once that release is cut.
+[patch.crates-io]
+multistore = { git = "https://github.com/developmentseed/multistore", rev = "cd7317d230c0d4adff90bbc572045228c7f34f6b" }
+multistore-cf-workers = { git = "https://github.com/developmentseed/multistore", rev = "cd7317d230c0d4adff90bbc572045228c7f34f6b" }
+multistore-oidc-provider = { git = "https://github.com/developmentseed/multistore", rev = "cd7317d230c0d4adff90bbc572045228c7f34f6b" }
+multistore-path-mapping = { git = "https://github.com/developmentseed/multistore", rev = "cd7317d230c0d4adff90bbc572045228c7f34f6b" }
+multistore-sts = { git = "https://github.com/developmentseed/multistore", rev = "cd7317d230c0d4adff90bbc572045228c7f34f6b" }
