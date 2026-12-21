@@ -156,7 +156,7 @@ pub fn strip_range_unit(range: &str) -> &str {
 }
 
 /// Truncate a string to at most `max_bytes` bytes on a char boundary.
-fn truncate_to_byte_limit(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_to_byte_limit(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }

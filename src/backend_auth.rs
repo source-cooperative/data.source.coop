@@ -147,3 +147,29 @@ pub(crate) fn apply_backend_auth(
     }
     Ok(())
 }
+
+/// A static key the proxy itself holds for one connection: the read-only R2
+/// token of the access log bucket (ADR-024).
+///
+/// R2 takes no web identity, and the Source API never returns a static key, so
+/// the connection arrives here unsigned and this signs it. It is matched by
+/// connection ID, which only an admin can create without an owner's `--`
+/// prefix, and the token opens no other bucket.
+pub struct ConnectionKey {
+    pub connection_id: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}
+
+impl ConnectionKey {
+    /// Sign requests to `connection_id` with this key, if it is the key's. Call
+    /// only once the request is authorized, after [`apply_backend_auth`].
+    pub(crate) fn apply(&self, connection_id: &str, options: &mut HashMap<String, String>) {
+        if connection_id != self.connection_id {
+            return;
+        }
+        options.remove("skip_signature");
+        options.insert("access_key_id".into(), self.access_key_id.clone());
+        options.insert("secret_access_key".into(), self.secret_access_key.clone());
+    }
+}

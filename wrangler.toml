@@ -44,6 +44,9 @@ STS_MAX_SESSION_DURATION_SECS = "43200"
 #   OIDC_PROVIDER_KEY_PREVIOUS - PEM-encoded previous key (optional, for rotation)
 #   IP_HASH_SALT               - salt for hashing client IPs in analytics
 #                                (optional; unset = unsalted, brute-forceable)
+#   ACCESS_LOGS_ACCESS_KEY_ID, ACCESS_LOGS_SECRET_ACCESS_KEY
+#                              - read-only R2 token of the access log bucket
+#                                (optional; needs ACCESS_LOGS_CONNECTION_ID)
 # Optional vars for key rotation:
 #   OIDC_PROVIDER_KID_PREVIOUS - Key ID for previous key
 # Recommended vars:

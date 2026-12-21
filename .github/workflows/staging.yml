@@ -23,6 +23,8 @@ jobs:
       SESSION_TOKEN_KEY: ${{ secrets.SESSION_TOKEN_KEY }}
       OIDC_PROVIDER_KEY_PREVIOUS: ${{ secrets.OIDC_PROVIDER_KEY_PREVIOUS }}
       IP_HASH_SALT: ${{ secrets.IP_HASH_SALT }}
+      ACCESS_LOGS_ACCESS_KEY_ID: ${{ secrets.ACCESS_LOGS_ACCESS_KEY_ID }}
+      ACCESS_LOGS_SECRET_ACCESS_KEY: ${{ secrets.ACCESS_LOGS_SECRET_ACCESS_KEY }}
 
   deploy-public-log-stream:
     name: Deploy Public Log Stream

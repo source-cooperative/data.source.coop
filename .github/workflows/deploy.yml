@@ -49,6 +49,10 @@ on:
         required: false
       IP_HASH_SALT:
         required: false
+      ACCESS_LOGS_ACCESS_KEY_ID:
+        required: false
+      ACCESS_LOGS_SECRET_ACCESS_KEY:
+        required: false
 
 jobs:
   # Builds on a runner that holds no secrets. wrangler's `[build]` command runs
@@ -141,6 +145,8 @@ jobs:
           SESSION_TOKEN_KEY: ${{ secrets.SESSION_TOKEN_KEY }}
           OIDC_PROVIDER_KEY_PREVIOUS: ${{ secrets.OIDC_PROVIDER_KEY_PREVIOUS }}
           IP_HASH_SALT: ${{ secrets.IP_HASH_SALT }}
+          ACCESS_LOGS_ACCESS_KEY_ID: ${{ secrets.ACCESS_LOGS_ACCESS_KEY_ID }}
+          ACCESS_LOGS_SECRET_ACCESS_KEY: ${{ secrets.ACCESS_LOGS_SECRET_ACCESS_KEY }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -154,7 +160,9 @@ jobs:
           trap 'rm -f "$SECRETS_FILE"' EXIT
           (umask 077; jq -n '{OIDC_PROVIDER_KEY: env.OIDC_PROVIDER_KEY, SESSION_TOKEN_KEY: env.SESSION_TOKEN_KEY}
                  + (if (env.OIDC_PROVIDER_KEY_PREVIOUS // "") != "" then {OIDC_PROVIDER_KEY_PREVIOUS: env.OIDC_PROVIDER_KEY_PREVIOUS} else {} end)
-                 + (if (env.IP_HASH_SALT // "") != "" then {IP_HASH_SALT: env.IP_HASH_SALT} else {} end)' \
+                 + (if (env.IP_HASH_SALT // "") != "" then {IP_HASH_SALT: env.IP_HASH_SALT} else {} end)
+                 + (if (env.ACCESS_LOGS_ACCESS_KEY_ID // "") != "" then {ACCESS_LOGS_ACCESS_KEY_ID: env.ACCESS_LOGS_ACCESS_KEY_ID} else {} end)
+                 + (if (env.ACCESS_LOGS_SECRET_ACCESS_KEY // "") != "" then {ACCESS_LOGS_SECRET_ACCESS_KEY: env.ACCESS_LOGS_SECRET_ACCESS_KEY} else {} end)' \
             > "$SECRETS_FILE")
 
           TAG="${RELEASE_TAG:-${HEAD_SHA:0:7}}"

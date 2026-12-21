@@ -7,6 +7,8 @@ use multistore_oidc_provider::jwt::JwtSigner;
 use multistore_sts::sealed_token::TokenKey;
 use worker::Env;
 
+use crate::backend_auth::ConnectionKey;
+
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 
 /// Default for `DEFAULT_CACHE_CONTROL` when the var is unset. `no-cache` is the
@@ -180,6 +182,29 @@ fn build_config(env: &Env) -> AppConfig {
         }
     });
 
+    // The token that reads the access log bucket (ADR-024), and the connection
+    // it is for. All three or none: an analytics product read without them goes
+    // out unsigned, and the private bucket refuses it.
+    let access_logs_key = match (
+        env.var("ACCESS_LOGS_CONNECTION_ID"),
+        env.secret("ACCESS_LOGS_ACCESS_KEY_ID"),
+        env.secret("ACCESS_LOGS_SECRET_ACCESS_KEY"),
+    ) {
+        (Ok(connection_id), Ok(access_key_id), Ok(secret_access_key)) => Some(ConnectionKey {
+            connection_id: connection_id.to_string(),
+            access_key_id: access_key_id.to_string(),
+            secret_access_key: secret_access_key.to_string(),
+        }),
+        (Err(_), Err(_), Err(_)) => None,
+        _ => {
+            tracing::error!(
+                "ACCESS_LOGS_CONNECTION_ID, ACCESS_LOGS_ACCESS_KEY_ID and \
+                 ACCESS_LOGS_SECRET_ACCESS_KEY must be set together; analytics products are unreadable"
+            );
+            None
+        }
+    };
+
     AppConfig {
         api_base_url,
         oidc,
@@ -190,6 +215,7 @@ fn build_config(env: &Env) -> AppConfig {
         sts_max_session_duration_secs,
         ip_hash_salt,
         default_cache_control,
+        access_logs_key,
     }
 }
 
@@ -222,6 +248,8 @@ pub struct AppConfig {
     /// (set blank) disables the behaviour. Never overrides a value the backend
     /// already sent, and credentialed reads get `private, no-cache` instead.
     pub default_cache_control: Option<String>,
+    /// The static key for the connection that holds the access logs.
+    pub access_logs_key: Option<ConnectionKey>,
 }
 
 pub struct OidcConfig {
