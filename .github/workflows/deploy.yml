@@ -228,10 +228,21 @@ jobs:
         # Only Cloudflare's network decodes encoded backend bodies (wrangler dev
         # doesn't), so the integration suite can't catch a regression here.
         # catalog.jsonl is stored brotli-compressed; a br-accepting client must
-        # get it as stored. Production only: the product exists there alone.
-        if: inputs.environment == 'production'
+        # get it as stored. Every environment serves it, so previews and staging
+        # catch a regression before production does.
         run: |
-          enc=$(curl -sS -o /dev/null -w '%header{content-encoding}' --max-time 30 \
-            -H 'Accept-Encoding: br' "${{ steps.url.outputs.deploy_url }}/source/metadata-catalog/catalog.jsonl")
-          echo "content-encoding: ${enc:-<none>}"
-          [ "$enc" = "br" ] || { echo "::error::stored Content-Encoding: br was not passed through"; exit 1; }
+          URL="${{ steps.url.outputs.deploy_url }}/source/metadata-catalog/catalog.jsonl"
+          # Same retry count as the smoke test: the previous version can keep
+          # answering for a while after a deploy, and one blip isn't a regression.
+          for attempt in $(seq 1 18); do
+            result=$(curl -sS -o /dev/null -w '%{http_code} %header{content-encoding}' --max-time 30 \
+              -H 'Accept-Encoding: br' "$URL") || true
+            if [ "$result" = "200 br" ]; then
+              echo "ok: $result"
+              exit 0
+            fi
+            echo "attempt $attempt: got '$result', want '200 br', retrying in 5s…"
+            sleep 5
+          done
+          echo "::error::stored Content-Encoding: br was not passed through (last: '$result')"
+          exit 1

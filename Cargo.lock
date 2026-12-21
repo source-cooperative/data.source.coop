@@ -1044,7 +1044,7 @@ dependencies = [
 [[package]]
 name = "multistore"
 version = "0.8.0"
-source = "git+https://github.com/developmentseed/multistore?branch=fix%2Fforward-content-encoding#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
+source = "git+https://github.com/developmentseed/multistore?rev=e9b304f52f1011d4c5dfa702b744f04c8170aa34#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1072,7 +1072,7 @@ dependencies = [
 [[package]]
 name = "multistore-cf-workers"
 version = "0.8.0"
-source = "git+https://github.com/developmentseed/multistore?branch=fix%2Fforward-content-encoding#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
+source = "git+https://github.com/developmentseed/multistore?rev=e9b304f52f1011d4c5dfa702b744f04c8170aa34#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1098,7 +1098,7 @@ dependencies = [
 [[package]]
 name = "multistore-oidc-provider"
 version = "0.8.0"
-source = "git+https://github.com/developmentseed/multistore?branch=fix%2Fforward-content-encoding#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
+source = "git+https://github.com/developmentseed/multistore?rev=e9b304f52f1011d4c5dfa702b744f04c8170aa34#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1116,7 +1116,7 @@ dependencies = [
 [[package]]
 name = "multistore-path-mapping"
 version = "0.8.0"
-source = "git+https://github.com/developmentseed/multistore?branch=fix%2Fforward-content-encoding#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
+source = "git+https://github.com/developmentseed/multistore?rev=e9b304f52f1011d4c5dfa702b744f04c8170aa34#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
 dependencies = [
  "multistore",
  "percent-encoding",
@@ -1126,7 +1126,7 @@ dependencies = [
 [[package]]
 name = "multistore-sts"
 version = "0.8.0"
-source = "git+https://github.com/developmentseed/multistore?branch=fix%2Fforward-content-encoding#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
+source = "git+https://github.com/developmentseed/multistore?rev=e9b304f52f1011d4c5dfa702b744f04c8170aa34#e9b304f52f1011d4c5dfa702b744f04c8170aa34"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
