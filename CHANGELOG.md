@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.7](https://github.com/source-cooperative/data.source.coop/compare/v2.5.6...v2.5.7) (2026-12-18)
+
+
+### Bug Fixes
+
+* **index:** answer HEAD / like GET / instead of 400 ([#318](https://github.com/source-cooperative/data.source.coop/issues/318)) ([b3c58fc](https://github.com/source-cooperative/data.source.coop/commit/b3c58fc0b92c2c7c9ecbda4b52f17c28f36f981f))
+
 ## [2.5.6](https://github.com/source-cooperative/data.source.coop/compare/v2.5.5...v2.5.6) (2026-12-14)
 
 
