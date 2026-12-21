@@ -1898,7 +1898,9 @@ name = "source-data-proxy"
 version = "2.5.6"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "console_error_panic_hook",
+ "futures-executor",
  "futures-util",
  "getrandom 0.4.4",
  "hmac",
@@ -1909,6 +1911,7 @@ dependencies = [
  "multistore-oidc-provider",
  "multistore-path-mapping",
  "multistore-sts",
+ "object_store",
  "percent-encoding",
  "reqwest",
  "ring",

@@ -1,0 +1,11 @@
+{
+  "data_connection_id": "ci-hang-probe",
+  "read_only": true,
+  "details": {
+    "provider": "s3",
+    "bucket": "hang-probe",
+    "region": "us-east-1",
+    "base_prefix": "",
+    "endpoint": "http://localhost:9001"
+  }
+}

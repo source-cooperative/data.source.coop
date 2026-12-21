@@ -26,8 +26,10 @@ import hashlib
 import json
 import os
 import re
+import threading
+import time
 import zlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -89,6 +91,24 @@ ERR_BAD_JSON_PRODUCT = "err-bad-json"
 RESTRICTED_PRODUCT = "restricted-probe"
 RESTRICTED_PRODUCT_JSON = _fixture("product_restricted")
 
+# ── Hang probe ─────────────────────────────────────────────────────
+# A product whose connection points at a fake S3 on HANG_PORT that never
+# answers the first read of each object, the way S3 subrequests hung in #294.
+# The proxy must give up on it within BACKEND_TTFB_TIMEOUT_MS and read again.
+# See test_read_retry.py.
+HANG_PRODUCT = "hang-probe"
+HANG_CONNECTION = "ci-hang-probe"
+HANG_PORT = 9001
+HANG_PRODUCT_JSON = _fixture("product_hang_probe")
+HANG_CONNECTION_JSON = _fixture("data_connection_hang_probe")
+# Longer than any bound the proxy would use, so a hung read is only ever
+# answered by the proxy giving up on it.
+HANG_SECONDS = 60
+HANG_OBJECT = bytes(range(256)) * 16
+# Reads per (method, object key), for the tests to count retries.
+HANG_READS = {}
+_hang_lock = threading.Lock()
+
 ROUTES = {
     f"/api/v1/products/{ACCOUNT}": {"items": [PRODUCT_JSON], "next_cursor": None},
     f"/api/v1/products/{ACCOUNT}/{PRODUCT}": PRODUCT_JSON,
@@ -98,6 +118,9 @@ ROUTES = {
     f"/api/v1/products/{WRITE_ACCOUNT}/{WRITE_PRODUCT}": WRITE_PRODUCT_JSON,
     f"/api/v1/products/{WRITE_ACCOUNT}/{WRITE_PRODUCT}/permissions": ["read", "write"],
     f"/api/v1/data-connections/{WRITE_CONNECTION}": WRITE_CONNECTION_JSON,
+    # Hang probe (see above).
+    f"/api/v1/products/{WRITE_ACCOUNT}/{HANG_PRODUCT}": HANG_PRODUCT_JSON,
+    f"/api/v1/data-connections/{HANG_CONNECTION}": HANG_CONNECTION_JSON,
 }
 
 # The write account's listing spans two pages, so the proxy has to follow
@@ -128,6 +151,9 @@ assert (
     ROUTES[f"/api/v1/data-connections/{WRITE_CONNECTION}"]["data_connection_id"]
     == WRITE_CONNECTION
 )
+assert HANG_PRODUCT_JSON["product_id"] == HANG_PRODUCT
+assert HANG_CONNECTION in HANG_PRODUCT_JSON["metadata"]["mirrors"]
+assert HANG_CONNECTION_JSON["details"]["endpoint"] == f"http://localhost:{HANG_PORT}"
 
 
 # ── API keys ───────────────────────────────────────────────────────
@@ -267,6 +293,11 @@ class Handler(BaseHTTPRequestHandler):
         # Test-only: the subject each product was last looked up as.
         if path == "/_stub/product-lookup-subjects":
             return self._send(200, json.dumps(PRODUCT_LOOKUP_SUBJECTS).encode())
+        # Test-only: reads of each hang-probe object, by method.
+        if path == "/_stub/hang-reads":
+            with _hang_lock:
+                counts = {f"{m} {k}": n for (m, k), n in HANG_READS.items()}
+            return self._send(200, json.dumps(counts).encode())
         # Test-only: the traceparent each product was last looked up with.
         if path == "/_stub/product-lookup-traceparents":
             return self._send(200, json.dumps(PRODUCT_LOOKUP_TRACEPARENTS).encode())
@@ -312,6 +343,53 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(body).encode(), "application/problem+json")
 
 
+class HangingS3(BaseHTTPRequestHandler):
+    """Path-style S3 for the hang probe: the first GET or HEAD of each object
+    never answers; later ones serve HANG_OBJECT, honouring a single Range."""
+
+    def do_GET(self):
+        self._read(send_body=True)
+
+    def do_HEAD(self):
+        self._read(send_body=False)
+
+    def _read(self, send_body):
+        key = urlsplit(self.path).path
+        with _hang_lock:
+            n = HANG_READS.get((self.command, key), 0) + 1
+            HANG_READS[(self.command, key)] = n
+        if n == 1:
+            time.sleep(HANG_SECONDS)
+            return
+        body, status = HANG_OBJECT, 200
+        match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        if match:
+            start, end = int(match.group(1)), int(match.group(2))
+            body, status = HANG_OBJECT[start : end + 1], 206
+        self.send_response(status)
+        self.send_header("content-type", "application/octet-stream")
+        self.send_header("content-length", str(len(body)))
+        self.send_header("etag", '"hang-probe"')
+        if status == 206:
+            self.send_header("content-range", f"bytes {start}-{end}/{len(HANG_OBJECT)}")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+
+    def handle(self):
+        # The proxy hangs up on a hung read; nothing to report.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *args):
+        pass
+
+
 if __name__ == "__main__":
     print(f"source api stub listening on :{PORT}", flush=True)
+    s3 = ThreadingHTTPServer(("127.0.0.1", HANG_PORT), HangingS3)
+    s3.daemon_threads = True
+    threading.Thread(target=s3.serve_forever, daemon=True).start()
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
