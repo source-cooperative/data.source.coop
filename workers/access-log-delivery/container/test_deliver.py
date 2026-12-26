@@ -56,6 +56,7 @@ class World:
             **{"s3.endpoint": endpoint, "s3.access-key-id": "k",
                "s3.secret-access-key": "s", "s3.region": "us-east-1"},
         )
+        self.catalog = catalog
         catalog.create_namespace("default")
         self.table = catalog.create_table("default.product_requests", schema=ARROW)
         with self.table.update_spec() as spec:
@@ -212,6 +213,17 @@ def test_rows_past_retention_are_dropped(world):
     world.append(("new", "alice", NOW))
     world.run()
     assert [r for _, r in world.delivered()] == ["kept", "new", "old"]
+
+
+def test_expiry_allows_for_commits_made_during_delivery(world):
+    """Pipelines commits every few minutes, and a delivery can take longer."""
+    old = NOW - timedelta(days=deliver.RETENTION_DAYS + 1)
+    world.append(("old", "alice", old), ingest=old)
+    loaded_at_start = world.catalog.load_table("default.product_requests")
+    world.append(("new", "alice", NOW))
+    deliver.drop_expired(loaded_at_start, TODAY)
+    world.table.refresh()
+    assert world.table.scan().to_arrow()["request_id"].to_pylist() == ["new"]
 
 
 def test_text_is_quoted_for_sql():

@@ -182,6 +182,9 @@ def write_marker(db, bucket: str, marker: dict) -> None:
 
 def drop_expired(table, today: date) -> None:
     """Delete whole ingest days past retention, which rewrites no data."""
+    # Pipelines has committed since the run began, and a delete against a table
+    # that has moved on is refused.
+    table.refresh()
     old = LessThan(INGEST, f"{today - timedelta(days=RETENTION_DAYS)}T00:00:00+00:00")
     if any(True for _ in table.scan(row_filter=old).plan_files()):
         table.delete(old)
