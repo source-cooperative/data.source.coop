@@ -5,9 +5,10 @@ use multistore::error::ProxyError;
 use multistore::registry::{BucketRegistry, ResolvedBucket};
 use multistore::types::{Action, BucketConfig, ResolvedIdentity, S3Operation};
 
-use std::sync::{Arc, OnceLock};
+use std::rc::Rc;
 
 use crate::authz::{ceiling_permits, decide_backend_auth, is_write_action};
+use crate::request_context::{Backend, Caller, RequestContext};
 
 /// Pages of 100 an account's product list may span: 10,000 products.
 const MAX_PRODUCT_PAGES: usize = 100;
@@ -19,27 +20,30 @@ pub struct SourceCoopRegistry {
     api_base_url: String,
     api_auth: crate::ApiAuth,
     pub(crate) request_id: String,
-    /// The principal this request's signature verified as, kept for analytics:
-    /// the gateway resolves it and hands it only to `get_bucket`. Shared with
-    /// the clones the gateway makes, and set once — a CopyObject resolves two
-    /// buckets with the same identity.
-    principal: Arc<OnceLock<String>>,
+    /// Where `get_bucket` records the caller and the backend: the gateway hands
+    /// the verified identity to nothing else. Shared with the clones the
+    /// gateway makes.
+    context: Rc<RequestContext>,
+    /// The access key ID in the request's `Authorization` header, unverified
+    /// until `get_bucket` is given an authenticated identity.
+    access_key_id: String,
 }
 
 impl SourceCoopRegistry {
-    pub fn new(api_base_url: String, api_auth: crate::ApiAuth, request_id: String) -> Self {
+    pub fn new(
+        api_base_url: String,
+        api_auth: crate::ApiAuth,
+        request_id: String,
+        context: Rc<RequestContext>,
+        access_key_id: String,
+    ) -> Self {
         Self {
             api_base_url,
             api_auth,
             request_id,
-            principal: Arc::default(),
+            context,
+            access_key_id,
         }
-    }
-
-    /// The verified principal of the request, once `get_bucket` has seen it;
-    /// `None` for an anonymous request or one refused before that.
-    pub fn principal(&self) -> Option<&str> {
-        self.principal.get().map(String::as_str)
     }
 
     /// List products for an account via the Source API, every page of it.
@@ -85,7 +89,10 @@ impl BucketRegistry for SourceCoopRegistry {
 
         let subject = match identity {
             ResolvedIdentity::Authenticated(auth) => {
-                self.principal.get_or_init(|| auth.principal_name.clone());
+                self.context.set_caller(Caller {
+                    user_id: auth.principal_name.clone(),
+                    session_id: self.access_key_id.clone(),
+                });
                 // The Role ceiling goes first and is local (ADR-011): a session
                 // whose Role does not allow the action is refused before
                 // anything is fetched, with the AccessDenied every other
@@ -112,6 +119,7 @@ impl BucketRegistry for SourceCoopRegistry {
             &self.request_id,
             subject,
             is_write_action(operation.action()),
+            &self.context,
         )
         .await?;
 
@@ -153,6 +161,7 @@ impl BucketRegistry for SourceCoopRegistry {
 }
 
 /// Resolve a product to a `BucketConfig` by querying the Source Cooperative API.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_product(
     api_base_url: &str,
     account: &str,
@@ -161,6 +170,7 @@ async fn resolve_product(
     request_id: &str,
     subject: Option<&str>,
     is_write: bool,
+    context: &RequestContext,
 ) -> Result<BucketConfig, ProxyError> {
     let span = tracing::info_span!(
         "resolve_product",
@@ -204,6 +214,11 @@ async fn resolve_product(
         subject,
     )
     .await?;
+
+    context.set_backend(Backend {
+        connection_id: connection.data_connection_id.clone(),
+        provider: connection.details.provider.clone(),
+    });
 
     // 4. Build BucketConfig
     let (backend_type, mut backend_options) = connection.details.backend_options()?;

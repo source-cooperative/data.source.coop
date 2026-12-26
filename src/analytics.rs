@@ -2,7 +2,7 @@
 use worker::{AnalyticsEngineDataPointBuilder, Env};
 
 #[cfg(target_arch = "wasm32")]
-use crate::header_str;
+use crate::{header_str, request_context::Caller};
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -176,7 +176,7 @@ pub(crate) fn log_analytics(
     key: Option<&str>,
     duration_ms: f64,
     ip_hash_salt: &str,
-    principal: Option<&str>,
+    caller: Option<&Caller>,
 ) {
     let content_type = response
         .headers()
@@ -194,12 +194,6 @@ pub(crate) fn log_analytics(
 
     let client_ip_hash = hash_ip(header_str(headers, "cf-connecting-ip"), ip_hash_salt);
     let range = strip_range_unit(header_str(headers, "range"));
-    // Only once the principal is known: before that, the header is just what
-    // the client sent, verified by nothing.
-    let signing_key = principal
-        .map(|_| access_key_id(header_str(headers, "authorization")))
-        .unwrap_or_default();
-
     log_request(
         env,
         &RequestEvent {
@@ -207,8 +201,8 @@ pub(crate) fn log_analytics(
             product_id: product.unwrap_or(""),
             file_path: key.unwrap_or(""),
             method: method.as_str(),
-            user_id: principal.unwrap_or(""),
-            access_key_id: &signing_key,
+            user_id: caller.map_or("", |c| &c.user_id),
+            access_key_id: caller.map_or("", |c| &c.session_id),
             client_ip_hash: &client_ip_hash,
             range,
             country: header_str(headers, "cf-ipcountry"),

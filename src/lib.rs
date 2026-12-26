@@ -20,11 +20,13 @@ mod location_batch;
 mod object_path;
 mod pagination;
 mod platform;
+mod request_context;
 mod source_api;
 mod sts;
 mod trace;
 
 use crate::config::AppConfig;
+use crate::request_context::RequestContext;
 use crate::source_api::{ApiAuth, SourceCoopRegistry};
 use crate::trace::TraceContext;
 use analytics::log_analytics;
@@ -47,7 +49,10 @@ use multistore_path_mapping::{MappedRegistry, PathMapping};
 use multistore_sts::jwks::{find_key, JwksCache, JwksResponse};
 use multistore_sts::route_handler::StsRouterExt;
 use multistore_sts::{build_sts_response, try_parse_sts_request};
-use object_path::{extract_path_segments, is_keyless_write, mapped_copy_source};
+use object_path::{
+    extract_path_segments, is_keyless_write, mapped_account_product, mapped_copy_source,
+};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use sts::StsCredentialRegistry;
 use worker::{event, Context, Env, Result};
@@ -163,9 +168,10 @@ static OIDC_PROVIDER: OnceLock<OidcCredentialProvider<FetchHttpExchange>> = Once
 async fn fetch(req: web_sys::Request, env: Env, ctx: Context) -> Result<web_sys::Response> {
     let traceparent = req.headers().get("traceparent").ok().flatten();
     let trace = TraceContext::from_traceparent(traceparent.as_deref(), random);
+    let context = Rc::new(RequestContext::start(&trace.trace_id));
     // An error from `handle` would become the runtime's own bare 500, with no
     // trace header; answer it ourselves so the caller can quote the trace.
-    let response = match handle(req, env, ctx, &trace).await {
+    let response = match handle(req, env, ctx, &trace, context).await {
         Ok(response) => response,
         Err(e) => {
             tracing::warn!(trace_id = %trace.trace_id, error = %e, "request failed");
@@ -198,6 +204,7 @@ async fn handle(
     env: Env,
     ctx: Context,
     trace: &TraceContext,
+    context: Rc<RequestContext>,
 ) -> Result<web_sys::Response> {
     console_error_panic_hook::set_once();
     let max_level = init_tracing(&env);
@@ -289,6 +296,9 @@ async fn handle(
         mapping.rewrite_request(&parts.path, parts.query.as_deref())
     };
 
+    let (target_account, target_product) = mapped_account_product(&rewrite.path);
+    context.set_target(target_account, target_product);
+
     // ── Build API auth ─────────────────────────────────────────────
     let api_auth = ApiAuth::new(
         config.oidc.signer.clone(),
@@ -362,6 +372,8 @@ async fn handle(
         config.api_base_url.clone(),
         api_auth.clone(),
         request_id.clone(),
+        context.clone(),
+        analytics::access_key_id(header_str(&parts.headers, "authorization")),
     );
 
     // ── Build router ─────────────────────────────────────────────
@@ -487,6 +499,8 @@ async fn handle(
     if status >= 500 {
         let h = response.headers();
         let hv = |name: &str| h.get(name).ok().flatten().unwrap_or_default();
+        let caller = context.caller();
+        let backend = context.backend();
         tracing::warn!(
             status,
             duration_ms,
@@ -494,6 +508,10 @@ async fn handle(
             trace_id = %trace.trace_id,
             method = %parts.method,
             path = %parts.path,
+            user_id = caller.map_or("", |c| &c.user_id),
+            session_id = caller.map_or("", |c| &c.session_id),
+            connection_id = backend.map_or("", |b| &b.connection_id),
+            backend_type = backend.map_or("", |b| &b.provider),
             content_length = header_str(&parts.headers, "content-length"),
             resp_server = %hv("server"),
             resp_cf_ray = %hv("cf-ray"),
@@ -522,7 +540,7 @@ async fn handle(
             key,
             duration_ms,
             &config.ip_hash_salt,
-            registry.principal(),
+            context.caller(),
         );
     }
 

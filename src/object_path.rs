@@ -23,6 +23,21 @@ pub(crate) fn extract_path_segments(path: &str) -> (Option<&str>, Option<&str>, 
     (account, product, key)
 }
 
+/// The account and product a path rewritten by `PathMapping` addresses
+/// (`/{account}:{product}/{key}`). Unlike the path as sent, this names the
+/// product of a listing, whose client path is `/{account}?prefix={product}/`.
+/// Special endpoints (`/.sts`, `/.well-known/*`) address neither.
+pub(crate) fn mapped_account_product(path: &str) -> (Option<&str>, Option<&str>) {
+    match extract_path_segments(path).0 {
+        None => (None, None),
+        Some(bucket) if bucket.starts_with('.') => (None, None),
+        Some(bucket) => match bucket.split_once(':') {
+            Some((account, product)) => (Some(account), Some(product)),
+            None => (Some(bucket), None),
+        },
+    }
+}
+
 /// Map an inbound `x-amz-copy-source` header into the registry's namespace.
 ///
 /// `CopyObject` names its source in a header rather than the URL, in client

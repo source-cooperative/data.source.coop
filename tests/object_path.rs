@@ -135,3 +135,17 @@ fn reads_and_multi_delete_are_not_flagged() {
     // (multi-object delete) is a valid bucket-level operation.
     assert!(!is_keyless_write(&Method::POST, "/acct/prod"));
 }
+
+#[test]
+fn mapped_path_names_its_account_and_product() {
+    let m = |p| object_path::mapped_account_product(p);
+    assert_eq!(m("/acct:prod/dir/f"), (Some("acct"), Some("prod")));
+    assert_eq!(m("/acct:prod"), (Some("acct"), Some("prod")));
+    assert_eq!(m("/acct"), (Some("acct"), None));
+    assert_eq!(m("/"), (None, None));
+    // Special endpoints are nobody's product.
+    assert_eq!(m("/.sts"), (None, None));
+    assert_eq!(m("/.well-known/jwks.json"), (None, None));
+    // Only the bucket segment is split; a key may hold the separator.
+    assert_eq!(m("/acct/a:b"), (Some("acct"), None));
+}
