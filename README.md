@@ -83,6 +83,7 @@ Client Request: GET /{account}/{product}/{key}
 | `src/cache.rs`      | Cloudflare Cache API wrapper with per-datatype TTLs            |
 | `src/pagination.rs` | S3-compatible pagination for prefix listings                   |
 | `src/analytics.rs`  | Cloudflare Analytics Engine request logging                    |
+| `src/access_log.rs` | Access log records for each account (ADR-024); `access_log_sink.rs` sends them |
 | `src/handlers.rs`   | Custom route handlers (index, account listing)                 |
 
 ### Supported Operations
@@ -116,6 +117,7 @@ Set in `wrangler.toml` or via the Cloudflare dashboard:
 | `OIDC_PROVIDER_ISSUER`       | `https://data.source.coop`  | Issuer URL for minted JWTs and OIDC discovery                                                                                      |
 | `OIDC_PROVIDER_KID`          | `data-proxy-1`              | Key ID for the active signing key                                                                                                  |
 | `OIDC_PROVIDER_KID_PREVIOUS` | —                           | Key ID for the previous key (during rotation)                                                                                      |
+| `ACCESS_LOGS_CONNECTION_ID`  | —                           | ID of the data connection that holds the access logs, which the proxy signs with `ACCESS_LOGS_ACCESS_KEY_ID`. See [Access logs](#access-logs) |
 | `DEFAULT_CACHE_CONTROL`      | `no-cache`                  | `Cache-Control` added to read responses of public products whose backend sets neither `Cache-Control` nor `Expires`. Non-public products are always `private` (backend `public`/`s-maxage` dropped; `private, no-cache` when the backend sets nothing), and `/.sts` is always `no-store`, whatever this is set to. Empty (or all-whitespace) string = send no default; an invalid header value falls back to `no-cache` |
 
 ### Bindings
@@ -123,6 +125,35 @@ Set in `wrangler.toml` or via the Cloudflare dashboard:
 | Binding              | Kind        | Description                                                                                                                                  |
 | -------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `STS_EXCHANGE_LIMIT` | `ratelimit` | Per-client-IP limit on `/.sts` exchanges that may cost a Source API call: every API-key exchange (ADR-013), and each platform-token exchange whose trust answer is not cached (ADR-014). Declared under `[[ratelimits]]` in every `wrangler*.toml`; a deployment without it logs an error and exchanges without a limit |
+| `PRODUCT_REQUESTS`   | `pipelines` | The stream that takes access log records. Not declared yet: a deployment without it captures nothing. See [Access logs](#access-logs) |
+
+### Access logs
+
+The proxy can write one record for each product request that a storage backend answered, with any status, for the account that owns the product ([ADR-024](https://github.com/source-cooperative/architecture/pull/26)). A `DeleteObjects` request gives a record for each key, and a `CopyObject` one each for the source and the destination. The columns are in `pipelines/product_requests.schema.json`.
+
+**Capture is off until a deployment has the `PRODUCT_REQUESTS` binding.** The records hold raw client IPs, so ADR-024 requires an updated privacy notice and owner terms first. To turn it on, once per environment (needs a recent wrangler; `CATALOG_TOKEN` is an API token with access to R2 and Basin Catalog):
+
+```sh
+npx wrangler r2 bucket create access-logs-catalog
+npx wrangler basin catalog enable access-logs-catalog
+npx wrangler basin catalog compaction enable access-logs-catalog --token "$CATALOG_TOKEN"
+npx wrangler basin catalog snapshot-expiration enable access-logs-catalog --older-than-days 30 --token "$CATALOG_TOKEN"
+npx wrangler basin pipelines streams create product_requests --schema-file pipelines/product_requests.schema.json --http-enabled false
+npx wrangler basin pipelines sinks create product_requests_sink --type r2-data-catalog --bucket access-logs-catalog --namespace default --table product_requests --catalog-token "$CATALOG_TOKEN"
+npx wrangler basin pipelines create product_requests --sql "INSERT INTO product_requests_sink SELECT * FROM product_requests"
+```
+
+Then add the stream's ID to that environment in `wrangler.toml` and deploy:
+
+```toml
+[[pipelines]]
+binding = "PRODUCT_REQUESTS"
+stream = "<STREAM_ID>"
+```
+
+A stream's schema can't be changed, and Pipelines silently drops a record that does not match it, so a new column needs a new stream.
+
+**Reading them back.** Accounts read delivered logs through an analytics product, whose data connection points at a private R2 bucket. R2 accepts no web identity and the Source API never returns a static key, so the proxy holds the bucket's read-only token itself. Set `ACCESS_LOGS_CONNECTION_ID` in `wrangler.toml` and the two `ACCESS_LOGS_*` secrets below. The connection itself carries no authentication.
 
 ### API keys
 
@@ -161,6 +192,7 @@ the repository settings UI.
 | `OIDC_PROVIDER_KEY_PREVIOUS` | Previous RSA key (optional, during rotation)             |
 | `SESSION_TOKEN_KEY`          | Base64-encoded 32-byte AES key sealing STS credentials   |
 | `IP_HASH_SALT`              | Salt for hashing client IPs in analytics (optional; unset = unsalted, brute-forceable) |
+| `ACCESS_LOGS_ACCESS_KEY_ID`, `ACCESS_LOGS_SECRET_ACCESS_KEY` | R2 token that can only read the access log delivery bucket (optional; set both, with `ACCESS_LOGS_CONNECTION_ID`) |
 
 ### Authentication Priority
 

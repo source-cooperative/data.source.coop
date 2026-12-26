@@ -8,6 +8,7 @@ use multistore::types::{Action, BucketConfig, ResolvedIdentity, S3Operation};
 use std::sync::{Arc, OnceLock};
 
 use crate::authz::{ceiling_permits, decide_backend_auth, is_write_action};
+use crate::backend_auth::ConnectionKey;
 
 /// Pages of 100 an account's product list may span: 10,000 products.
 const MAX_PRODUCT_PAGES: usize = 100;
@@ -24,15 +25,22 @@ pub struct SourceCoopRegistry {
     /// the clones the gateway makes, and set once — a CopyObject resolves two
     /// buckets with the same identity.
     principal: Arc<OnceLock<String>>,
+    connection_key: Option<&'static ConnectionKey>,
 }
 
 impl SourceCoopRegistry {
-    pub fn new(api_base_url: String, api_auth: crate::ApiAuth, request_id: String) -> Self {
+    pub fn new(
+        api_base_url: String,
+        api_auth: crate::ApiAuth,
+        request_id: String,
+        connection_key: Option<&'static ConnectionKey>,
+    ) -> Self {
         Self {
             api_base_url,
             api_auth,
             request_id,
             principal: Arc::default(),
+            connection_key,
         }
     }
 
@@ -112,6 +120,7 @@ impl BucketRegistry for SourceCoopRegistry {
             &self.request_id,
             subject,
             is_write_action(operation.action()),
+            self.connection_key,
         )
         .await?;
 
@@ -153,6 +162,7 @@ impl BucketRegistry for SourceCoopRegistry {
 }
 
 /// Resolve a product to a `BucketConfig` by querying the Source Cooperative API.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_product(
     api_base_url: &str,
     account: &str,
@@ -161,6 +171,7 @@ async fn resolve_product(
     request_id: &str,
     subject: Option<&str>,
     is_write: bool,
+    connection_key: Option<&ConnectionKey>,
 ) -> Result<BucketConfig, ProxyError> {
     let span = tracing::info_span!(
         "resolve_product",
@@ -259,6 +270,9 @@ async fn resolve_product(
         &backend_type,
         &mut backend_options,
     )?;
+    if let Some(key) = connection_key {
+        key.apply(&connection.data_connection_id, &mut backend_options);
+    }
 
     // 5. Build prefix: connection.base_prefix + mirror.prefix
     let base_prefix = connection.details.base_prefix.as_deref().unwrap_or("");
@@ -285,11 +299,9 @@ async fn resolve_product(
     };
 
     span.record("backend_type", config.backend_type.as_str());
-    tracing::debug!(
-        prefix = ?config.backend_prefix,
-        options = ?config.backend_options,
-        "product resolved",
-    );
+    // The whole config, whose `Debug` redacts credentials: the options can hold
+    // a static key.
+    tracing::debug!(?config, "product resolved");
 
     Ok(config)
 }

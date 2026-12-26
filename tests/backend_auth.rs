@@ -137,3 +137,31 @@ fn web_identity_role_on_non_s3_fails_closed() {
     // No AWS/OIDC options must leak into the non-S3 backend's option map.
     assert!(o.is_empty());
 }
+
+// ── ConnectionKey: the access log bucket's static key (ADR-024) ─────
+
+#[test]
+fn a_connection_key_signs_only_its_own_connection() {
+    let key = backend_auth::ConnectionKey {
+        connection_id: "access-logs".into(),
+        access_key_id: "AKID".into(),
+        secret_access_key: "SECRET".into(),
+    };
+    let unsigned = || HashMap::from([("skip_signature".to_string(), "true".to_string())]);
+
+    let mut own = unsigned();
+    key.apply("access-logs", &mut own);
+    assert_eq!(own.get("access_key_id").map(String::as_str), Some("AKID"));
+    assert_eq!(
+        own.get("secret_access_key").map(String::as_str),
+        Some("SECRET")
+    );
+    assert!(!own.contains_key("skip_signature"));
+
+    // An account's own connection is named `{account}--{name}`.
+    for other in ["evil--access-logs", "access-logs2", ""] {
+        let mut options = unsigned();
+        key.apply(other, &mut options);
+        assert_eq!(options, unsigned(), "{other}");
+    }
+}

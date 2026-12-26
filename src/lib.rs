@@ -2,12 +2,15 @@
 //!
 //! Each request flows through `fetch`: parse → short-circuit (OPTIONS / writes
 //! / STS-disabled) → rewrite `/{account}/{product}/{key}` to an internal
-//! `account:product` bucket → dispatch through the multistore gateway → emit
-//! analytics + location telemetry → apply CORS. Every response then names its
+//! `account:product` bucket → dispatch through the multistore gateway, whose
+//! middleware sends the access log records → emit analytics + location
+//! telemetry → apply CORS. Every response then names its
 //! trace in `x-source-trace-id` (ADR-016). Isolate-shared statics (HTTP
 //! client, JWKS cache, OIDC provider) initialize lazily from the first
 //! request's config.
 
+mod access_log;
+mod access_log_sink;
 mod analytics;
 mod authz;
 mod backend_auth;
@@ -27,6 +30,7 @@ mod trace;
 use crate::config::AppConfig;
 use crate::source_api::{ApiAuth, SourceCoopRegistry};
 use crate::trace::TraceContext;
+use access_log_sink::AccessLog;
 use analytics::log_analytics;
 use futures_util::future::Either;
 use handlers::{AccountListHandler, IndexHandler};
@@ -48,6 +52,7 @@ use multistore_sts::jwks::{find_key, JwksCache, JwksResponse};
 use multistore_sts::route_handler::StsRouterExt;
 use multistore_sts::{build_sts_response, try_parse_sts_request};
 use object_path::{extract_path_segments, is_keyless_write, mapped_copy_source};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use sts::StsCredentialRegistry;
 use worker::{event, Context, Env, Result};
@@ -362,6 +367,7 @@ async fn handle(
         config.api_base_url.clone(),
         api_auth.clone(),
         request_id.clone(),
+        config.access_logs_key.as_ref(),
     );
 
     // ── Build router ─────────────────────────────────────────────
@@ -414,7 +420,26 @@ async fn handle(
         .clone();
     let backend_auth = MaybeOidcAuth::Enabled(Box::new(AwsBackendAuth::new(provider)));
 
-    let gateway = ProxyGateway::new(
+    // ── Access logs (ADR-024) ─────────────────────────────────────
+    // `None` where the Worker has no `PRODUCT_REQUESTS` stream. Shared with
+    // the location broadcast below, as both send from `wait_until`.
+    let ctx = Rc::new(ctx);
+    let access_log = AccessLog::new(&env, ctx.clone(), |now_ms| access_log::Request {
+        request_id: request_id.clone(),
+        trace_id: trace.trace_id.clone(),
+        time: js_sys::Date::new(&now_ms.into()).to_iso_string().into(),
+        method: parts.method.clone(),
+        uri: req
+            .url()
+            .parse::<http::Uri>()
+            .ok()
+            .and_then(|u| Some(u.path_and_query()?.to_string()))
+            .unwrap_or_else(|| parts.path.clone()),
+        headers: parts.headers.clone(),
+        network: access_log_sink::network(&req),
+    });
+
+    let mut gateway = ProxyGateway::new(
         WorkerBackend,
         MappedRegistry::new(registry.clone(), mapping.clone()),
         NoopCredentialRegistry,
@@ -424,6 +449,9 @@ async fn handle(
     .with_router(router)
     .with_debug_errors(max_level >= tracing::Level::DEBUG)
     .with_credential_resolver(config.session_token_key.clone());
+    if let Some(access_log) = access_log {
+        gateway = gateway.with_middleware(access_log);
+    }
 
     // ── Dispatch through gateway ──────────────────────────────────
     let span =
@@ -515,6 +543,7 @@ async fn handle(
         log_analytics(
             &env,
             &parts.headers,
+            parts.query.as_deref(),
             &response,
             &parts.method,
             account,
