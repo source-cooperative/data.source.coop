@@ -29,6 +29,23 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 monitoring/test_apply.py
 
+  access-log-delivery:
+    name: Access log delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: workers/access-log-delivery
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm ci && npm run type-check
+      - run: pip install -r container/requirements.txt -r container/requirements-test.txt
+      - run: python -c "import duckdb; duckdb.sql('INSTALL httpfs')"
+      - run: python -m pytest container
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

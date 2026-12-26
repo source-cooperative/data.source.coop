@@ -1,0 +1,2 @@
+duckdb==1.4.1
+pyiceberg[pyarrow]==0.10.0
