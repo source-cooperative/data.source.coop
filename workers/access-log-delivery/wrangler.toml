@@ -1,0 +1,30 @@
+# Not deployed by CI: README.md lists what has to exist first.
+name = "access-log-delivery"
+main = "src/index.ts"
+compatibility_date = "2026-03-17"
+workers_dev = false
+
+[triggers]
+crons = ["30 1 * * *"]
+
+[[workflows]]
+name = "access-log-delivery"
+binding = "DELIVERY"
+class_name = "Delivery"
+
+[[containers]]
+class_name = "DeliveryContainer"
+image = "./container/Dockerfile"
+instance_type = "standard-4"
+max_instances = 1
+
+[[durable_objects.bindings]]
+name = "CONTAINER"
+class_name = "DeliveryContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeliveryContainer"]
+
+[vars]
+CATALOG_TABLE = "default.product_requests"
