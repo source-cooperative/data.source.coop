@@ -13,6 +13,7 @@ mod authz;
 mod backend_auth;
 mod cache_control;
 mod config;
+mod freshness;
 mod handlers;
 mod keys;
 mod location;
