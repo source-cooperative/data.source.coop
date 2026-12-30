@@ -481,10 +481,17 @@ async fn handle(
     let response = gateway
         .handle_request(&request_info, js_body, collect_js_body)
         .await;
+    let (account, product, key) = extract_path_segments(&parts.path);
     // The error behind a gateway-built response; `None` for a relayed one.
+    // multistore hands back the backend's raw reply to a multipart call or a
+    // CopyObject as a `Response` with no error. Those name an object, which no
+    // route handler's path does.
     let (relayed, error) = match &response {
         GatewayResponse::Forward(_) => (true, None),
-        GatewayResponse::Response(r) => (false, r.error.clone()),
+        GatewayResponse::Response(r) => (
+            r.error.is_none() && key.is_some() && !parts.path.starts_with("/."),
+            r.error.clone(),
+        ),
     };
     let response = response.into_web_sys();
     let duration_ms = js_sys::Date::now() - start_ms;
@@ -521,10 +528,13 @@ async fn handle(
             &Signals {
                 status,
                 relayed,
+                upload: parts.method == http::Method::PUT,
                 amz_request_id: &amz_request_id,
                 ms_request_id: &ms_request_id,
                 gcs_upload_id: &gcs_upload_id,
-                content_type: &content_type,
+                cloudflare_page: body
+                    .as_deref()
+                    .is_some_and(error_origin::is_cloudflare_page),
                 code: body
                     .as_deref()
                     .and_then(|b| error_origin::xml_tag(b, "Code")),
@@ -562,9 +572,6 @@ async fn handle(
     } else {
         response
     };
-
-    // ── Extract path segments (used by analytics + location broadcast) ──
-    let (account, product, key) = extract_path_segments(&parts.path);
 
     // ── Analytics ───────────────────────────────────────────────
     // Special endpoints (`/.well-known/*`, `/.sts`) aren't product requests;

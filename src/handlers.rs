@@ -121,7 +121,10 @@ impl RouteHandler for AccountListHandler {
                     // HTTP status (e.g. AccessDenied → 403, Internal → 500).
                     let body =
                         ErrorResponse::from_proxy_error(&e, "", &self.registry.request_id, false);
-                    Some(ProxyResult::xml(e.status_code(), body.to_xml()))
+                    Some(ProxyResult {
+                        error: Some(e.clone()),
+                        ..ProxyResult::xml(e.status_code(), body.to_xml())
+                    })
                 }
             }
         })

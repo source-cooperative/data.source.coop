@@ -26,8 +26,9 @@ import hashlib
 import json
 import os
 import re
+import time
 import zlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -132,6 +133,17 @@ S3_ERROR_BODY = (
     f"<BucketName>{S3_ERROR_BUCKET}</BucketName>"
     f"<RequestId>{S3_ERROR_REQUEST_ID}</RequestId><HostId>stub-host-id=</HostId></Error>"
 ).encode()
+# Keys that answer something else: (status, content type, extra headers, body).
+S3_ERROR_REPLIES = {
+    "backoff.bin": (503, "application/xml", {"retry-after": "60"}, S3_ERROR_BODY),
+    "nginx.bin": (503, "text/html", {}, b"<html><center>nginx</center></html>"),
+    "cloudflare.bin": (502, "text/plain", {}, b"error code: 1016"),
+}
+# A key whose error body stops partway through, on an open connection.
+S3_STALL_KEY = "stall.bin"
+S3_STALL_SECONDS = 15
+# An account whose product list fails with a 500.
+ERR_500_ACCOUNT = "err-500-account"
 ROUTES.update(
     {
         f"/api/v1/products/{WRITE_ACCOUNT}/{S3_ERROR_PRODUCT}": S3_ERROR_PRODUCT_JSON,
@@ -271,6 +283,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._s3_slowdown(send_body=False)
         self._send(404, b"")
 
+    def _s3_error(self, key, query):
+        if key in S3_ERROR_REPLIES:
+            status, content_type, headers, body = S3_ERROR_REPLIES[key]
+            self.send_response(status)
+            self.send_header("content-type", content_type)
+            self.send_header("content-length", str(len(body)))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            return self.wfile.write(body)
+        if key == S3_STALL_KEY:
+            self.send_response(503)
+            self.send_header("content-type", "application/xml")
+            self.send_header("content-length", str(len(S3_ERROR_BODY)))
+            self.end_headers()
+            self.wfile.write(S3_ERROR_BODY[:40])
+            self.wfile.flush()
+            return time.sleep(S3_STALL_SECONDS)
+        # A listing of a `503/` prefix fails for good, with a 400.
+        if parse_qs(query).get("prefix", [""])[0].endswith("503/"):
+            return self._send(400, b"<Error><Code>InvalidRequest</Code></Error>")
+        return self._s3_slowdown(send_body=True)
+
     def _s3_slowdown(self, send_body):
         self.send_response(503)
         self.send_header("content-type", "application/xml")
@@ -284,8 +319,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         # The S3 error probe's fake S3 (see above).
-        if path.startswith(f"/{S3_ERROR_BUCKET}/"):
-            return self._s3_slowdown(send_body=True)
+        if f"{path}/".startswith(f"/{S3_ERROR_BUCKET}/"):
+            # The name alone: the mirror's prefix comes before it.
+            return self._s3_error(path.rsplit("/", 1)[-1], urlsplit(self.path).query)
         # Test-only: how many times each key's standing was asked for.
         if path == "/_stub/key-exchange-counts":
             return self._send(200, json.dumps(KEY_EXCHANGE_COUNTS).encode())
@@ -302,7 +338,10 @@ class Handler(BaseHTTPRequestHandler):
             PRODUCT_LOOKUP_TRACEPARENTS[path] = self.headers.get("traceparent")
         if path.startswith("/api/v1/products/") and self.headers.get("Authorization"):
             PRODUCT_LOOKUP_SUBJECTS[path] = _bearer_subject(self.headers["Authorization"])
-        if path == f"/api/v1/products/{WRITE_ACCOUNT}/{ERR_500_PRODUCT}":
+        if path in (
+            f"/api/v1/products/{WRITE_ACCOUNT}/{ERR_500_PRODUCT}",
+            f"/api/v1/products/{ERR_500_ACCOUNT}",
+        ):
             return self._send(500, b"{}")
         if path == f"/api/v1/products/{WRITE_ACCOUNT}/{ERR_BAD_JSON_PRODUCT}":
             return self._send(200, b"{this is not json")
@@ -328,4 +367,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"source api stub listening on :{PORT}", flush=True)
-    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

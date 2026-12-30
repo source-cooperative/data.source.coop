@@ -24,7 +24,7 @@ pub struct SourceCoopRegistry {
     /// the clones the gateway makes, and set once — a CopyObject resolves two
     /// buckets with the same identity.
     principal: Arc<OnceLock<String>>,
-    /// Set when `get_bucket`'s Source API lookup fails with a 5xx, so the
+    /// Set when a Source API lookup fails with a 5xx, so the
     /// response can name the Source API rather than the proxy (see
     /// `error_origin`). Shared like `principal`.
     source_api_failed: Arc<OnceLock<()>>,
@@ -41,9 +41,19 @@ impl SourceCoopRegistry {
         }
     }
 
-    /// Whether `get_bucket`'s Source API lookup failed with a 5xx.
+    /// Whether a Source API lookup failed with a 5xx.
     pub fn source_api_failed(&self) -> bool {
         self.source_api_failed.get().is_some()
+    }
+
+    /// Pass on a Source API lookup's result, noting a 5xx. Wrap the lookups
+    /// alone: a misconfigured connection also fails with a 5xx, and that is not
+    /// the API's failure.
+    fn note_api_failure<T>(&self, result: Result<T, ProxyError>) -> Result<T, ProxyError> {
+        if result.as_ref().is_err_and(|e| e.status_code() >= 500) {
+            let _ = self.source_api_failed.set(());
+        }
+        result
     }
 
     /// The verified principal of the request, once `get_bucket` has seen it;
@@ -60,15 +70,17 @@ impl SourceCoopRegistry {
         let mut ids = Vec::new();
         let mut cursor = None;
         for _ in 0..MAX_PRODUCT_PAGES {
-            let page = super::cache::get_or_fetch_product_list(
-                &self.api_base_url,
-                account,
-                &self.api_auth,
-                &self.request_id,
-                None,
-                cursor.as_deref(),
-            )
-            .await?;
+            let page = self.note_api_failure(
+                super::cache::get_or_fetch_product_list(
+                    &self.api_base_url,
+                    account,
+                    &self.api_auth,
+                    &self.request_id,
+                    None,
+                    cursor.as_deref(),
+                )
+                .await,
+            )?;
             ids.extend(page.items.into_iter().map(|p| p.product_id));
             cursor = page.next_cursor;
             if cursor.is_none() {
@@ -115,20 +127,13 @@ impl BucketRegistry for SourceCoopRegistry {
         };
 
         let config = resolve_product(
-            &self.api_base_url,
+            self,
             account,
             product,
-            &self.api_auth,
-            &self.request_id,
             subject,
             is_write_action(operation.action()),
         )
-        .await
-        .inspect_err(|e| {
-            if e.status_code() >= 500 {
-                let _ = self.source_api_failed.set(());
-            }
-        })?;
+        .await?;
 
         Ok(ResolvedBucket {
             config,
@@ -169,11 +174,9 @@ impl BucketRegistry for SourceCoopRegistry {
 
 /// Resolve a product to a `BucketConfig` by querying the Source Cooperative API.
 async fn resolve_product(
-    api_base_url: &str,
+    registry: &SourceCoopRegistry,
     account: &str,
     product: &str,
-    api_auth: &crate::ApiAuth,
-    request_id: &str,
     subject: Option<&str>,
     is_write: bool,
 ) -> Result<BucketConfig, ProxyError> {
@@ -186,16 +189,25 @@ async fn resolve_product(
     );
     let _guard = span.enter();
 
-    // 1. Fetch product metadata
-    let source_product = super::cache::get_or_fetch_product(
+    let SourceCoopRegistry {
         api_base_url,
-        account,
-        product,
         api_auth,
         request_id,
-        subject,
-    )
-    .await?;
+        ..
+    } = registry;
+
+    // 1. Fetch product metadata
+    let source_product = registry.note_api_failure(
+        super::cache::get_or_fetch_product(
+            api_base_url,
+            account,
+            product,
+            api_auth,
+            request_id,
+            subject,
+        )
+        .await,
+    )?;
 
     // 2. Find primary mirror
     let primary_key = &source_product.metadata.primary_mirror;
@@ -211,14 +223,16 @@ async fn resolve_product(
     // 3. Fetch the referenced connection by id, so the subject-scoped API
     // authorizes this exact resource (404/403 → BucketNotFound/AccessDenied)
     // instead of the proxy resolving it out of an over-broad cached list.
-    let connection = super::cache::get_or_fetch_data_connection(
-        api_base_url,
-        &mirror.connection_id,
-        api_auth,
-        request_id,
-        subject,
-    )
-    .await?;
+    let connection = registry.note_api_failure(
+        super::cache::get_or_fetch_data_connection(
+            api_base_url,
+            &mirror.connection_id,
+            api_auth,
+            request_id,
+            subject,
+        )
+        .await,
+    )?;
 
     // 4. Build BucketConfig
     let (backend_type, mut backend_options) = connection.details.backend_options()?;
@@ -231,7 +245,7 @@ async fn resolve_product(
     // trades that for a single source of truth, at the cost of one extra API call
     // on that specific deny path.)
     let permissions = match subject {
-        Some(subject) if is_write => {
+        Some(subject) if is_write => registry.note_api_failure(
             super::cache::get_or_fetch_permissions(
                 api_base_url,
                 account,
@@ -240,8 +254,8 @@ async fn resolve_product(
                 request_id,
                 subject,
             )
-            .await?
-        }
+            .await,
+        )?,
         _ => Vec::new(),
     };
 

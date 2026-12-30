@@ -78,8 +78,10 @@ impl ErrorOrigin {
     }
 
     /// Whether to send `Retry-After` with a response of `status`.
+    /// Only a transient upstream failure gets it: multistore answers `503`
+    /// for permanent ones too, such as a listing the store refused.
     pub fn retry_after(&self, status: u16) -> bool {
-        self.origin == Origin::Upstream && status == 503
+        self.origin == Origin::Upstream && status == 503 && user_message(self.class).is_some()
     }
 }
 
@@ -87,14 +89,17 @@ impl ErrorOrigin {
 #[derive(Clone, Debug, Default)]
 pub struct Signals<'a> {
     pub status: u16,
-    /// The gateway relayed the backend's response, rather than building its
-    /// own error response.
+    /// The status and body are the backend's reply, rather than an error
+    /// response the gateway or a route handler built.
     pub relayed: bool,
+    /// The request is a PUT, whose body streams to the backend.
+    pub upload: bool,
     pub amz_request_id: &'a str,
     pub ms_request_id: &'a str,
     /// GCS's `x-guploader-uploadid`, on every response the store sends.
     pub gcs_upload_id: &'a str,
-    pub content_type: &'a str,
+    /// The body is one of Cloudflare's error pages ([`is_cloudflare_page`]).
+    pub cloudflare_page: bool,
     /// The `<Code>` of an XML error body, if there is one.
     pub code: Option<&'a str>,
     /// The registry's Source API lookup for the product failed with a 5xx.
@@ -112,7 +117,7 @@ pub fn classify(s: &Signals, error: Option<&ProxyError>) -> ErrorOrigin {
         return ErrorOrigin::new(Proxy, "source_api_error");
     }
     if let Some(error) = error {
-        return classify_error(error, s.duration_ms);
+        return classify_error(error, s);
     }
     if !s.amz_request_id.is_empty() {
         return match (s.code, s.status) {
@@ -124,8 +129,9 @@ pub fn classify(s: &Signals, error: Option<&ProxyError>) -> ErrorOrigin {
         };
     }
     if !s.ms_request_id.is_empty() || s.code == Some("ServerBusy") {
-        return match s.code {
-            Some("ServerBusy") => ErrorOrigin::new(Upstream, "azure_throttled"),
+        return match (s.code, s.status) {
+            // Azure's 503 is `ServerBusy`, though a HEAD has no body to say so.
+            (Some("ServerBusy"), _) | (_, 503) => ErrorOrigin::new(Upstream, "azure_throttled"),
             _ => ErrorOrigin::new(Upstream, "azure_error"),
         };
     }
@@ -133,12 +139,12 @@ pub fn classify(s: &Signals, error: Option<&ProxyError>) -> ErrorOrigin {
         if s.gcs_upload_id.is_empty() {
             // Cloudflare's own `52x` statuses, which no store sends. The status
             // itself is in the log line and the analytics row.
-            if (520..=527).contains(&s.status) {
+            if is_52x(s.status) {
                 return ErrorOrigin::new(Cloudflare, "cf_52x");
             }
-            // Cloudflare's own error pages are plain text or HTML; a store's
-            // are XML, or have no body (a HEAD) and so no content type.
-            if !s.content_type.is_empty() && !s.content_type.contains("xml") {
+            // An HTML or plain text page is not enough: a store's own load
+            // balancer sends those too. Only Cloudflare sends a `530`.
+            if s.cloudflare_page || s.status == 530 {
                 return ErrorOrigin::new(Cloudflare, "cf_other");
             }
         }
@@ -156,60 +162,114 @@ pub fn classify(s: &Signals, error: Option<&ProxyError>) -> ErrorOrigin {
     }
 }
 
-fn classify_error(error: &ProxyError, duration_ms: f64) -> ErrorOrigin {
+/// Cloudflare's own statuses for an origin it could not get an answer from.
+fn is_52x(status: u16) -> bool {
+    (520..=527).contains(&status)
+}
+
+/// Whether an error body is one of Cloudflare's own pages: `error code: NNNN`
+/// in plain text, or its HTML error page.
+pub fn is_cloudflare_page(body: &str) -> bool {
+    body.trim_start().starts_with("error code: ")
+        || body.contains("cf-error-details")
+        || body.contains("Cloudflare Ray ID")
+}
+
+fn classify_error(error: &ProxyError, s: &Signals) -> ErrorOrigin {
     use Origin::*;
     match error {
-        ProxyError::BackendAuthError(code)
-            if code == "ProviderKeyError" || code == "SigningError" =>
-        {
-            ErrorOrigin::new(Proxy, "oidc_signing")
-        }
-        ProxyError::BackendAuthError(_) => ErrorOrigin::new(Upstream, "sts_refused"),
+        ProxyError::BackendAuthError(code) => match code.as_str() {
+            "ProviderKeyError" | "SigningError" => ErrorOrigin::new(Proxy, "oidc_signing"),
+            // `backend_auth::apply_backend_auth`'s codes, raised before any
+            // exchange.
+            "UnsupportedAuthType" | "ProviderMismatch" => {
+                ErrorOrigin::new(Proxy, "connection_config")
+            }
+            "Throttling" | "ThrottlingException" => ErrorOrigin::new(Upstream, "sts_throttled"),
+            "ServiceUnavailable" | "InternalFailure" | "IDPCommunicationError" => {
+                ErrorOrigin::new(Upstream, "sts_unavailable")
+            }
+            _ => ErrorOrigin::new(Upstream, "sts_refused"),
+        },
         ProxyError::CredentialBrokerUnavailable(detail) => {
-            let has = |s: &str| detail.contains(s);
-            if has("timed out") || has("timeout") || duration_ms >= STS_TIMEOUT_MS as f64 {
+            let has = |text: &str| detail.contains(text);
+            if has("timed out") || has("timeout") || s.duration_ms >= STS_TIMEOUT_MS as f64 {
                 ErrorOrigin::new(Upstream, "sts_timeout")
             } else {
                 ErrorOrigin::new(Upstream, "sts_unreachable")
             }
         }
-        ProxyError::BackendError(detail) => classify_backend_error(detail),
+        ProxyError::BackendError(detail) => classify_backend_error(detail, s.upload),
         ProxyError::NotImplemented(_) => ErrorOrigin::new(Proxy, "not_implemented"),
         _ => ErrorOrigin::new(Proxy, "internal"),
     }
 }
 
+/// The status of the backend's reply in a backend error's text: from
+/// `object_store` for a listing, from multistore for a batch delete. The text
+/// also holds the request URL, with the caller's prefix, and the elapsed time,
+/// so a bare search for `503` would find those.
+fn reply_status(detail: &str) -> Option<u16> {
+    ["non-2xx status code: ", "batch delete with status "]
+        .iter()
+        .find_map(|marker| detail.split_once(marker)?.1.get(..3)?.parse().ok())
+}
+
 /// A backend error raised while dispatching, read from `object_store`'s error
-/// text (`Generic S3 error: ...`, `Generic MicrosoftAzure error: ...`).
-fn classify_backend_error(detail: &str) -> ErrorOrigin {
+/// text (`Generic S3 error: ...`, `Generic MicrosoftAzure error: ...`) or
+/// multistore's own.
+fn classify_backend_error(detail: &str, upload: bool) -> ErrorOrigin {
     use Origin::*;
     let has = |s: &str| detail.contains(s);
-    if has("fetch failed") {
-        // multistore-cf-workers' text for a forwarded read whose fetch failed
-        // before any response: a dropped connection, or no first byte in time.
-        return ErrorOrigin::new(Upstream, "upstream_no_response");
+    if has("Cannot perform I/O on behalf of a different request") {
+        // The Workers runtime refused the call: nothing reached the store.
+        return ErrorOrigin::new(Proxy, "internal");
+    }
+    if detail.starts_with("fetch failed") {
+        // multistore-cf-workers' text for a request whose fetch failed before
+        // any response: a dropped connection, or no first byte in time. An
+        // upload's fetch fails the same way when the reader's body breaks off.
+        return ErrorOrigin::new(
+            Upstream,
+            if upload {
+                "upload_interrupted"
+            } else {
+                "upstream_no_response"
+            },
+        );
     }
     if has("empty path segment") || has("invalid path") {
         // A key `object_store` cannot represent: the proxy's limit, not the
         // store's.
         return ErrorOrigin::new(Proxy, "invalid_key_path");
     }
-    if has("InvalidArgument") && has("Authorization") {
+    let status = reply_status(detail);
+    let code = xml_tag(detail, "Code");
+    if status.is_some_and(is_52x) {
+        return ErrorOrigin::new(Cloudflare, "cf_52x");
+    }
+    if code == Some("InvalidArgument") && has("Authorization") {
         return ErrorOrigin::new(Upstream, "r2_auth");
     }
-    if has("MicrosoftAzure") {
+    if detail.starts_with("Generic MicrosoftAzure error") {
         return if has("Network connection lost") {
             ErrorOrigin::new(Upstream, "azure_list_cutoff")
-        } else if has("ServerBusy") || has("503") {
+        } else if code == Some("ServerBusy") || status == Some(503) {
             ErrorOrigin::new(Upstream, "azure_throttled")
         } else {
             ErrorOrigin::new(Upstream, "azure_error")
         };
     }
-    if has("SlowDown") {
+    if detail.starts_with("Generic GCS error") {
+        return match status {
+            Some(503) => ErrorOrigin::new(Upstream, "upstream_unavailable"),
+            _ => ErrorOrigin::new(Upstream, "upstream_error"),
+        };
+    }
+    if code == Some("SlowDown") {
         return ErrorOrigin::new(Upstream, "s3_slowdown");
     }
-    if has("503") {
+    if status == Some(503) {
         return ErrorOrigin::new(Upstream, "s3_unavailable");
     }
     ErrorOrigin::new(Upstream, "backend_error")
@@ -237,6 +297,9 @@ pub fn user_message(class: &str) -> Option<&'static str> {
         "sts_timeout" | "sts_unreachable" => {
             "Timed out getting credentials for this dataset's upstream storage; retry with backoff."
         }
+        "sts_throttled" | "sts_unavailable" => {
+            "The credential service for this dataset's upstream storage is busy or unavailable; retry with backoff."
+        }
         _ => return None,
     })
 }
@@ -255,24 +318,37 @@ pub(crate) use wasm::{annotate, mark, read_error_body};
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
+    use futures_util::future::{select, Either};
     use multistore::api::response::ErrorResponse;
+    use std::time::Duration;
 
     /// An upstream error body larger than this is relayed unread.
     const MAX_ERROR_BODY: u64 = 64 * 1024;
 
-    /// The text of `response`'s error body, read only when it is small XML.
-    /// Reading consumes the body, so [`annotate`] rebuilds the response from
-    /// this text: once the read has started, a failed read (the upstream
-    /// dropped mid-body) gives an empty text rather than `None`, so the used
-    /// body is never relayed.
-    // ponytail: a body with no `content-length` (chunked, as S3 often sends
-    // errors) is read unbounded; refusing it would lose the `<Code>`. Stream
-    // with a byte cap if a store ever sends a large chunked 5xx.
-    pub(crate) async fn read_error_body(response: &web_sys::Response) -> Option<String> {
+    /// How long to wait for an error body. A store that stalls partway through
+    /// one must not hold up the response or its log line.
+    const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn is_xml(response: &web_sys::Response) -> bool {
+        content_type(response).contains("xml")
+    }
+
+    fn content_type(response: &web_sys::Response) -> String {
         let h = response.headers();
-        let content_type = h.get("content-type").ok().flatten().unwrap_or_default();
-        let length = h.get("content-length").ok().flatten();
-        if !content_type.contains("xml")
+        h.get("content-type").ok().flatten().unwrap_or_default()
+    }
+
+    /// The text of `response`'s error body, read only when it is small XML, or
+    /// the plain text or HTML of an error page. Reading consumes the body, so
+    /// [`annotate`] rebuilds the response from this text: once the read has
+    /// started, one that fails or stalls (the upstream dropped mid-body) gives
+    /// an empty text rather than `None`, so the used body is never relayed.
+    // ponytail: a body with no `content-length` (chunked, as S3 often sends
+    // errors) is bounded by time alone; refusing it would lose the `<Code>`.
+    // Stream with a byte cap if a store ever sends a large chunked 5xx.
+    pub(crate) async fn read_error_body(response: &web_sys::Response) -> Option<String> {
+        let length = response.headers().get("content-length").ok().flatten();
+        if !(is_xml(response) || content_type(response).starts_with("text/"))
             || length
                 .as_deref()
                 .and_then(|l| l.parse::<u64>().ok())
@@ -282,8 +358,13 @@ mod wasm {
         {
             return None;
         }
-        let text = worker::wasm_bindgen_futures::JsFuture::from(response.text().ok()?).await;
-        Some(text.ok().and_then(|t| t.as_string()).unwrap_or_default())
+        let read = worker::wasm_bindgen_futures::JsFuture::from(response.text().ok()?);
+        let timeout = std::pin::pin!(worker::Delay::from(ERROR_BODY_TIMEOUT));
+        let text = match select(read, timeout).await {
+            Either::Left((text, _)) => text.ok().and_then(|t| t.as_string()),
+            Either::Right(_) => None,
+        };
+        Some(text.unwrap_or_default())
     }
 
     /// Mark a 5xx `response` with its origin and class, and for an upstream
@@ -301,7 +382,8 @@ mod wasm {
         resource: &str,
         request_id: &str,
     ) -> web_sys::Response {
-        let message = body.and(user_message(origin.class));
+        // Only an XML body has a `<Message>` to replace.
+        let message = user_message(origin.class).filter(|_| is_xml(&response));
         let response = match (body, message) {
             (Some(body), Some(message)) => {
                 let xml = ErrorResponse {
@@ -327,12 +409,13 @@ mod wasm {
     }
 
     /// Set the origin and class headers on a 5xx `response`, and
-    /// `Retry-After` on an upstream `503`.
+    /// `Retry-After` on a transient upstream `503` that lacks one: a store's own
+    /// back-off time stands.
     pub(crate) fn mark(response: &web_sys::Response, origin: &ErrorOrigin) {
         let h = response.headers();
         let _ = h.set(ORIGIN_HEADER, origin.origin.as_str());
         let _ = h.set(CLASS_HEADER, origin.class);
-        if origin.retry_after(response.status()) {
+        if origin.retry_after(response.status()) && !h.has("retry-after").unwrap_or(false) {
             let _ = h.set("retry-after", "1");
         }
     }
