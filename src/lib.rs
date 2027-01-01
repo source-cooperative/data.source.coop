@@ -17,6 +17,7 @@ mod handlers;
 mod keys;
 mod location;
 mod location_batch;
+mod lookup_memory;
 mod object_path;
 mod pagination;
 mod platform;
@@ -48,7 +49,7 @@ use multistore_sts::jwks::{find_key, JwksCache, JwksResponse};
 use multistore_sts::route_handler::StsRouterExt;
 use multistore_sts::{build_sts_response, try_parse_sts_request};
 use object_path::{extract_path_segments, is_keyless_write, mapped_copy_source};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use sts::StsCredentialRegistry;
 use worker::{event, Context, Env, Result};
 
@@ -200,6 +201,7 @@ async fn handle(
     trace: &TraceContext,
 ) -> Result<web_sys::Response> {
     console_error_panic_hook::set_once();
+    let ctx = Arc::new(ctx);
     let max_level = init_tracing(&env);
     let config = load_config(&env);
 
@@ -295,6 +297,7 @@ async fn handle(
         config.oidc.issuer.clone(),
         config.api_base_url.clone(),
         trace.clone(),
+        ctx.clone(),
     );
 
     // ── Short-circuit: API-key and platform-token exchanges ────────
@@ -527,9 +530,10 @@ async fn handle(
     }
 
     // ── Broadcast location to WebSocket viewers ──────────────────
-    // Only successful GET reads of a real product (not /.well-known or /.sts).
+    // Only successful GET reads of a public product (not /.well-known or /.sts).
     if let (&http::Method::GET, Some(acct), Some(prod)) = (&parts.method, account, product) {
-        if response.status() < 400 && !parts.path.starts_with("/.") {
+        if response.status() < 400 && !parts.path.starts_with("/.") && registry.product_is_public()
+        {
             location::maybe_broadcast_location(
                 &ctx,
                 &env,
@@ -537,34 +541,18 @@ async fn handle(
                     cf: location::CfProperties::from_request(&req),
                     account: acct.to_string(),
                     product: prod.to_string(),
-                    api_base_url: config.api_base_url.clone(),
-                    api_auth: api_auth.clone(),
                 },
             );
         }
     }
 
     // Non-public products are cached `private` whoever reads them. Fails
-    // closed: a product the lookup can't resolve is treated as private.
-    let private = match (account, product) {
-        (Some(acct), Some(prod))
-            if !parts.path.starts_with("/.")
-                && matches!(parts.method, http::Method::GET | http::Method::HEAD)
-                && response.status() != 304 =>
-        {
-            !source_api::cache::get_or_fetch_product(
-                &config.api_base_url,
-                acct,
-                prod,
-                &api_auth,
-                &request_id,
-                None,
-            )
-            .await
-            .is_ok_and(|p| p.is_public())
-        }
-        _ => false,
-    };
+    // closed: a product this request did not resolve is treated as private.
+    // Read from what the gateway resolved, not looked up again: this runs after
+    // the backend has answered, so a lookup here would delay every response.
+    let private = matches!((account, product), (Some(_), Some(_)))
+        && !parts.path.starts_with("/.")
+        && !registry.product_is_public();
     let response = add_cors(add_cache_control(response, &parts, config, private));
     if !request_id.is_empty() {
         let _ = response.headers().set("x-request-id", &request_id);

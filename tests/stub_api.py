@@ -186,6 +186,9 @@ TRUST_EXCHANGE_COUNTS = {}
 # which principal a session carries: see test_platform_trust.py.
 PRODUCT_LOOKUP_SUBJECTS = {}
 PRODUCT_LOOKUP_TRACEPARENTS = {}
+# How many times each product path was looked up, by anyone: see
+# test_lookup_caching.py.
+PRODUCT_LOOKUP_COUNTS = {}
 
 
 def _bearer_subject(authorization):
@@ -270,7 +273,11 @@ class Handler(BaseHTTPRequestHandler):
         # Test-only: the traceparent each product was last looked up with.
         if path == "/_stub/product-lookup-traceparents":
             return self._send(200, json.dumps(PRODUCT_LOOKUP_TRACEPARENTS).encode())
+        # Test-only: how many times each product was looked up.
+        if path == "/_stub/product-lookup-counts":
+            return self._send(200, json.dumps(PRODUCT_LOOKUP_COUNTS).encode())
         if path.startswith("/api/v1/products/"):
+            PRODUCT_LOOKUP_COUNTS[path] = PRODUCT_LOOKUP_COUNTS.get(path, 0) + 1
             PRODUCT_LOOKUP_TRACEPARENTS[path] = self.headers.get("traceparent")
         if path.startswith("/api/v1/products/") and self.headers.get("Authorization"):
             PRODUCT_LOOKUP_SUBJECTS[path] = _bearer_subject(self.headers["Authorization"])
