@@ -15,7 +15,6 @@ use std::time::Duration;
 use worker::{Context, Delay, Env};
 
 use crate::location_batch::{record, Pending, WINDOW_MS};
-use crate::source_api::{self, ApiAuth};
 
 /// Properties extracted from the Cloudflare `request.cf` object.
 #[derive(Default)]
@@ -42,8 +41,6 @@ pub(crate) struct LocationEvent {
     pub cf: CfProperties,
     pub account: String,
     pub product: String,
-    pub api_base_url: String,
-    pub api_auth: ApiAuth,
 }
 
 thread_local! {
@@ -51,7 +48,8 @@ thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
-/// Count this request toward the live globe. Only public products are counted.
+/// Count this request toward the live globe. The caller must have checked that
+/// the product is public: only public products are shown.
 pub(crate) fn maybe_broadcast_location(ctx: &Context, env: &Env, event: LocationEvent) {
     if event.cf.colo.is_empty() {
         return;
@@ -62,21 +60,6 @@ pub(crate) fn maybe_broadcast_location(ctx: &Context, env: &Env, event: Location
     };
 
     ctx.wait_until(async move {
-        let is_public = source_api::cache::get_or_fetch_product(
-            &event.api_base_url,
-            &event.account,
-            &event.product,
-            &event.api_auth,
-            "",
-            None,
-        )
-        .await
-        .map(|p| p.is_public())
-        .unwrap_or(false);
-        if !is_public {
-            return;
-        }
-
         let product = format!("{}/{}", event.account, event.product);
         let leader = PENDING.with(|s| {
             record(

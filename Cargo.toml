@@ -50,6 +50,10 @@ path = "tests/trace.rs"
 name = "location_batch"
 path = "tests/location_batch.rs"
 
+[[test]]
+name = "lookup_memory"
+path = "tests/lookup_memory.rs"
+
 [dependencies]
 # Multistore
 multistore = { version = "0.8.0", features = ["azure", "gcp"] }

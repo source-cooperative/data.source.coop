@@ -24,6 +24,9 @@ pub struct SourceCoopRegistry {
     /// the clones the gateway makes, and set once — a CopyObject resolves two
     /// buckets with the same identity.
     principal: Arc<OnceLock<String>>,
+    /// Whether the product this request resolved is public, kept the same way
+    /// for the response's `Cache-Control` and the live globe.
+    product_is_public: Arc<OnceLock<bool>>,
 }
 
 impl SourceCoopRegistry {
@@ -33,6 +36,7 @@ impl SourceCoopRegistry {
             api_auth,
             request_id,
             principal: Arc::default(),
+            product_is_public: Arc::default(),
         }
     }
 
@@ -40,6 +44,12 @@ impl SourceCoopRegistry {
     /// `None` for an anonymous request or one refused before that.
     pub fn principal(&self) -> Option<&str> {
         self.principal.get().map(String::as_str)
+    }
+
+    /// Whether the request's product is public. False until `get_bucket` has
+    /// resolved it, so a request refused before that is treated as private.
+    pub fn product_is_public(&self) -> bool {
+        self.product_is_public.get().copied().unwrap_or(false)
     }
 
     /// List products for an account via the Source API, every page of it.
@@ -104,7 +114,7 @@ impl BucketRegistry for SourceCoopRegistry {
             ResolvedIdentity::Anonymous => None,
         };
 
-        let config = resolve_product(
+        let (config, is_public) = resolve_product(
             &self.api_base_url,
             account,
             product,
@@ -114,6 +124,7 @@ impl BucketRegistry for SourceCoopRegistry {
             is_write_action(operation.action()),
         )
         .await?;
+        self.product_is_public.get_or_init(|| is_public);
 
         Ok(ResolvedBucket {
             config,
@@ -152,7 +163,8 @@ impl BucketRegistry for SourceCoopRegistry {
     }
 }
 
-/// Resolve a product to a `BucketConfig` by querying the Source Cooperative API.
+/// Resolve a product to a `BucketConfig`, and whether the product is public, by
+/// querying the Source Cooperative API.
 async fn resolve_product(
     api_base_url: &str,
     account: &str,
@@ -161,7 +173,7 @@ async fn resolve_product(
     request_id: &str,
     subject: Option<&str>,
     is_write: bool,
-) -> Result<BucketConfig, ProxyError> {
+) -> Result<(BucketConfig, bool), ProxyError> {
     let span = tracing::info_span!(
         "resolve_product",
         account = %account,
@@ -291,5 +303,5 @@ async fn resolve_product(
         "product resolved",
     );
 
-    Ok(config)
+    Ok((config, source_product.is_public()))
 }

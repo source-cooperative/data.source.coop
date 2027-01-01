@@ -1,4 +1,6 @@
-//! Cloudflare Cache API wrapper for Source Cooperative API responses.
+//! Cloudflare Cache API wrapper for Source Cooperative API responses, with the
+//! two lookups every read makes (product and data connection) also held in the
+//! isolate's memory ([`crate::lookup_memory`]).
 //!
 //! Each public function caches one API call type with its own TTL.
 //! Adjust the `*_CACHE_SECS` constants to tune per-datatype expiry.
@@ -6,8 +8,11 @@
 use super::auth::ApiCaller;
 use super::types::{DataConnection, SourceProduct, SourceProductList};
 use crate::keys::KeyStanding;
+use crate::lookup_memory::{is_refresh_due, LookupMemory};
 use multistore::error::ProxyError;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Percent-encode set for a single URL path segment: everything except the
 /// RFC 3986 unreserved characters (`A-Z a-z 0-9 - . _ ~`). Ordinary
@@ -80,15 +85,13 @@ pub async fn get_or_fetch_product(
         utf8_percent_encode(product, PATH_SEGMENT),
     );
     let cache_key = cache_key_with_subject(&api_url, subject);
-    cached_fetch(
+    remembered_fetch(
         &cache_key,
         &api_url,
-        "GET",
-        None,
         PRODUCT_CACHE_SECS,
         api_auth,
         request_id,
-        subject.into(),
+        subject,
     )
     .await
 }
@@ -144,15 +147,13 @@ pub async fn get_or_fetch_data_connection(
         utf8_percent_encode(connection_id, PATH_SEGMENT),
     );
     let cache_key = cache_key_with_subject(&api_url, subject);
-    cached_fetch(
+    remembered_fetch(
         &cache_key,
         &api_url,
-        "GET",
-        None,
         DATA_CONNECTION_CACHE_SECS,
         api_auth,
         request_id,
-        subject.into(),
+        subject,
     )
     .await
 }
@@ -372,6 +373,200 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
 
     // ── Cache miss — fetch from API ────────────────────────────
     span.record("cache_hit", false);
+    let (result, text) =
+        fetch_from_api(api_url, method, body, api_auth, request_id, caller, &span).await?;
+    cache_put(&cache, cache_key, &text, ttl_secs).await;
+    Ok(result)
+}
+
+thread_local! {
+    // Workers are single-threaded; this is the isolate's memory. Borrowed only
+    // for a map operation, never across an `.await`.
+    static MEMORY: RefCell<LookupMemory> = RefCell::default();
+}
+
+/// When an entry's answer expires, in milliseconds since the epoch: what lets
+/// an in-memory copy expire with the original.
+const EXPIRES_AT_HEADER: &str = "x-expires-at";
+
+/// `cached_fetch` for a `GET` every read makes: answered from the isolate's
+/// memory, then the Cache API, then the Source API. An answer in its last
+/// minute is served as it is and refreshed after the response, so a product in
+/// steady use never makes a reader wait for the API. No answer is served past
+/// `ttl_secs` from when the API was asked.
+async fn remembered_fetch<T: serde::de::DeserializeOwned>(
+    cache_key: &str,
+    api_url: &str,
+    ttl_secs: u32,
+    api_auth: &crate::ApiAuth,
+    request_id: &str,
+    subject: Option<&str>,
+) -> Result<T, ProxyError> {
+    let span = tracing::info_span!(
+        "remembered_fetch",
+        cache_key = %cache_key,
+        cache_hit = tracing::field::Empty,
+        api_status = tracing::field::Empty,
+    );
+    let _guard = span.enter();
+
+    let now = js_sys::Date::now();
+    let mut answer = MEMORY.with_borrow(|m| m.get(cache_key, now));
+    if answer.is_none() {
+        answer = cached_answer(cache_key, ttl_secs)
+            .await?
+            .map(|(text, expires_at)| {
+                let now = js_sys::Date::now();
+                MEMORY.with_borrow_mut(|m| m.put(cache_key, &text, expires_at, now));
+                Rc::from(text)
+            });
+    }
+    span.record("cache_hit", answer.is_some());
+
+    let Some(text) = answer else {
+        let (result, text) = fetch_and_remember(
+            cache_key, api_url, ttl_secs, api_auth, request_id, subject, &span,
+        )
+        .await?;
+        // The reader has waited for the API already; the put need not add to it.
+        let cache_key = cache_key.to_string();
+        api_auth.in_background(async move {
+            put_answer(&cache_key, &text.0, text.1, ttl_secs).await;
+        });
+        return Ok(result);
+    };
+
+    if MEMORY.with_borrow_mut(|m| m.claim_refresh(cache_key, js_sys::Date::now())) {
+        let (cache_key, api_url) = (cache_key.to_string(), api_url.to_string());
+        let (request_id, subject) = (request_id.to_string(), subject.map(str::to_string));
+        let auth = api_auth.clone();
+        api_auth.in_background(async move {
+            refresh::<T>(
+                &cache_key,
+                &api_url,
+                ttl_secs,
+                &auth,
+                &request_id,
+                subject.as_deref(),
+            )
+            .await;
+        });
+    }
+    serde_json::from_str(&text)
+        .map_err(|e| ProxyError::Internal(format!("cache JSON parse failed: {}", e)))
+}
+
+/// Replace an answer that is about to expire. Takes a newer one from the Cache
+/// API if another isolate has stored it. A refusal drops the answer here and
+/// from the Cache API at once; any other failure leaves it to expire on time.
+async fn refresh<T: serde::de::DeserializeOwned>(
+    cache_key: &str,
+    api_url: &str,
+    ttl_secs: u32,
+    api_auth: &crate::ApiAuth,
+    request_id: &str,
+    subject: Option<&str>,
+) {
+    if let Ok(Some((text, expires_at))) = cached_answer(cache_key, ttl_secs).await {
+        let now = js_sys::Date::now();
+        if !is_refresh_due(expires_at, now) {
+            MEMORY.with_borrow_mut(|m| m.put(cache_key, &text, expires_at, now));
+            return;
+        }
+    }
+    let span = tracing::Span::none();
+    match fetch_and_remember::<T>(
+        cache_key, api_url, ttl_secs, api_auth, request_id, subject, &span,
+    )
+    .await
+    {
+        Ok((_, (text, expires_at))) => put_answer(cache_key, &text, expires_at, ttl_secs).await,
+        Err(ProxyError::AccessDenied | ProxyError::BucketNotFound(_)) => {
+            MEMORY.with_borrow_mut(|m| m.remove(cache_key));
+            if let Err(e) = worker::Cache::default().delete(cache_key, false).await {
+                tracing::warn!("cache delete failed: {}", e);
+            }
+        }
+        Err(e) => tracing::warn!("background refresh failed: {}", e),
+    }
+}
+
+/// Ask the Source API and keep the answer in memory. Returns it parsed, and as
+/// text with its expiry, which counts from before the API was asked.
+async fn fetch_and_remember<T: serde::de::DeserializeOwned>(
+    cache_key: &str,
+    api_url: &str,
+    ttl_secs: u32,
+    api_auth: &crate::ApiAuth,
+    request_id: &str,
+    subject: Option<&str>,
+    span: &tracing::Span,
+) -> Result<(T, (String, f64)), ProxyError> {
+    let expires_at = js_sys::Date::now() + f64::from(ttl_secs) * 1000.0;
+    let (result, text) = fetch_from_api(
+        api_url,
+        "GET",
+        None,
+        api_auth,
+        request_id,
+        subject.into(),
+        span,
+    )
+    .await?;
+    let now = js_sys::Date::now();
+    MEMORY.with_borrow_mut(|m| m.put(cache_key, &text, expires_at, now));
+    Ok((result, (text, expires_at)))
+}
+
+/// The Cache API's unexpired answer for `cache_key`, and when it expires. An
+/// entry without the stamp is a miss: its age is unknown.
+async fn cached_answer(
+    cache_key: &str,
+    ttl_secs: u32,
+) -> Result<Option<(String, f64)>, ProxyError> {
+    let Some(mut cached) = worker::Cache::default()
+        .get(cache_key, false)
+        .await
+        .map_err(|e| ProxyError::Internal(format!("cache get failed: {}", e)))?
+    else {
+        return Ok(None);
+    };
+    let now = js_sys::Date::now();
+    let stamp = cached.headers().get(EXPIRES_AT_HEADER).ok().flatten();
+    // Capped at a whole TTL from now, should another machine's clock run ahead.
+    let Some(expires_at) = stamp
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|at| now < *at)
+        .map(|at| at.min(now + f64::from(ttl_secs) * 1000.0))
+    else {
+        return Ok(None);
+    };
+    let text = cached
+        .text()
+        .await
+        .map_err(|e| ProxyError::Internal(format!("cache body read failed: {}", e)))?;
+    Ok(Some((text, expires_at)))
+}
+
+/// Store an answer in the Cache API, stamped with when it expires.
+async fn put_answer(cache_key: &str, text: &str, expires_at: f64, ttl_secs: u32) {
+    let headers = worker::Headers::new();
+    let _ = headers.set(EXPIRES_AT_HEADER, &expires_at.to_string());
+    let cache = worker::Cache::default();
+    cache_put_with(&cache, cache_key, text, ttl_secs, headers).await;
+}
+
+/// Ask the Source API, and return its answer parsed and as sent. Anything but a
+/// 200 that parses is an error, so the caller never caches one.
+async fn fetch_from_api<T: serde::de::DeserializeOwned>(
+    api_url: &str,
+    method: &str,
+    body: Option<&str>,
+    api_auth: &crate::ApiAuth,
+    request_id: &str,
+    caller: ApiCaller<'_>,
+    span: &tracing::Span,
+) -> Result<(T, String), ProxyError> {
     let init = web_sys::RequestInit::new();
     init.set_method(method);
     let req_headers = web_sys::Headers::new()
@@ -424,18 +619,24 @@ async fn cached_fetch<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|e| ProxyError::Internal(format!("body read failed: {}", e)))?;
 
-    // ── Deserialize first, then cache only on success ──────────
     let result: T = serde_json::from_str(&text)
         .map_err(|e| ProxyError::Internal(format!("JSON parse failed: {} for {}", e, api_url)))?;
-
-    cache_put(&cache, cache_key, &text, ttl_secs).await;
-    Ok(result)
+    Ok((result, text))
 }
 
 /// Store `text` under `cache_key` for `ttl_secs`. A failed put costs only a
 /// later lookup, so it is logged rather than returned.
 async fn cache_put(cache: &worker::Cache, cache_key: &str, text: &str, ttl_secs: u32) {
-    let headers = worker::Headers::new();
+    cache_put_with(cache, cache_key, text, ttl_secs, worker::Headers::new()).await
+}
+
+async fn cache_put_with(
+    cache: &worker::Cache,
+    cache_key: &str,
+    text: &str,
+    ttl_secs: u32,
+    headers: worker::Headers,
+) {
     let _ = headers.set("content-type", "application/json");
     let _ = headers.set("cache-control", &format!("max-age={}", ttl_secs));
     if let Ok(cache_resp) = worker::Response::ok(text) {

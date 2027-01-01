@@ -1,5 +1,7 @@
 use crate::trace::TraceContext;
 use multistore_oidc_provider::jwt::JwtSigner;
+use std::future::Future;
+use std::sync::Arc;
 
 /// The subject the proxy signs with when it calls the API as itself rather
 /// than on behalf of an account (ADR-013, amending ADR-005). Only the API-key
@@ -29,23 +31,37 @@ impl<'a> From<Option<&'a str>> for ApiCaller<'a> {
 
 /// How the proxy authenticates to the Source Cooperative API, and the trace its
 /// calls belong to: every API call is made with one, so it carries the
-/// request's trace context too (ADR-016).
+/// request's trace context too (ADR-016), and the Worker context that lets a
+/// call outlive the response.
 #[derive(Clone)]
 pub(crate) struct ApiAuth {
     signer: JwtSigner,
     issuer: String,
     audience: String,
     trace: TraceContext,
+    ctx: Arc<worker::Context>,
 }
 
 impl ApiAuth {
-    pub fn new(signer: JwtSigner, issuer: String, audience: String, trace: TraceContext) -> Self {
+    pub fn new(
+        signer: JwtSigner,
+        issuer: String,
+        audience: String,
+        trace: TraceContext,
+        ctx: Arc<worker::Context>,
+    ) -> Self {
         Self {
             signer,
             issuer,
             audience,
             trace,
+            ctx,
         }
+    }
+
+    /// Run `call` after the response is sent, without delaying it.
+    pub fn in_background(&self, call: impl Future<Output = ()> + 'static) {
+        self.ctx.wait_until(call);
     }
 
     /// A `traceparent` for one API call, each with its own span ID.

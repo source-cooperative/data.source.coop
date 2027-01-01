@@ -68,7 +68,7 @@ Client Request: GET /{account}/{product}/{key}
   │
   ├─ [routing]   Parse path, rewrite to bucket={account}:{product}, key={key}
   ├─ [registry]  Resolve backend via Source API (product metadata + data connections)
-  ├─ [cache]     Cache API responses (products: 5min, data connections: 30min, listings: 1min)
+  ├─ [cache]     Cache API responses (products: 5min, data connections: 5min, listings: 1min)
   ├─ [multistore ProxyGateway]  Generate presigned URL for the resolved storage backend
   └─ Stream response back to client
 ```
@@ -81,6 +81,7 @@ Client Request: GET /{account}/{product}/{key}
 | `src/routing.rs`    | Request classification and path rewriting                      |
 | `src/registry.rs`   | Source Cooperative API client and backend resolution           |
 | `src/cache.rs`      | Cloudflare Cache API wrapper with per-datatype TTLs            |
+| `src/lookup_memory.rs` | In-isolate copy of product and connection lookups, refreshed before expiry |
 | `src/pagination.rs` | S3-compatible pagination for prefix listings                   |
 | `src/analytics.rs`  | Cloudflare Analytics Engine request logging                    |
 | `src/handlers.rs`   | Custom route handlers (index, account listing)                 |
